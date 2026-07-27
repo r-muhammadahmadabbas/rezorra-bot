@@ -241,7 +241,7 @@ def _semantic_match_faq(message: str) -> tuple[Faq | None, float]:
     if model is None:
         return None, 0.0
 
-    query_embedding = model.encode(_normalize_text(message), convert_to_numpy=True, normalize_embeddings=True)
+    query_embedding = model.encode(_normalize_query(message), convert_to_numpy=True, normalize_embeddings=True)
     scores = np.dot(_faq_embeddings, query_embedding)
     if scores.size == 0:
         return None, 0.0
@@ -250,87 +250,135 @@ def _semantic_match_faq(message: str) -> tuple[Faq | None, float]:
     return ACTIVE.faqs[best_idx], float(scores[best_idx])
 
 
-_DELIVERY_TIME_WORDS = {"din", "days", "time", "kab", "kitne", "lagenge",
-                         "arrive", "milega", "when", "long", "take"}
+# --- Production FAQ matching ---
+
+# Tunable thresholds — environment variables in production
+FAQ_SEMANTIC_THRESHOLD = 0.30    # Cosine similarity for embedding match
+FAQ_FUZZY_THRESHOLD = 75          # Composite score for fuzzy match (fallback)
+FAQ_FUZZY_THRESHOLD_LONG = 70     # Lower threshold for queries >= 20 chars
+
+# Roman Urdu spelling normalizer — data-driven, add variants here
+_URDU_NORMALIZER = {
+    "kitnay": "kitne", "kitna": "kitne", "kitny": "kitne",
+    "hain": "hai", "he": "hai", "hy": "hai",
+    "chahiay": "chahiye", "chahye": "chahiye",
+    "deilivery": "delivery", "dilvery": "delivery", "dilivery": "delivery",
+    "deliveri": "delivery",
+    "mileyga": "milega",
+    "lagengay": "lagenge", "lagingay": "lagenge",
+    "kahan": "kaha", "kahaan": "kaha",
+    "kabhi": "kab", "kub": "kab", "kb": "kab",
+    "wapis": "wapas", "wapsi": "wapas",
+    "chahiye": "chahiye", "chahie": "chahiye",
+}
 
 
-def match_faq(message: str) -> Faq | None:
-    text = _normalize_text(message)
-    if not text:
-        return None
+def _normalize_query(text: str) -> str:
+    """Normalize a user query: lowercase, strip punctuation, normalize Roman Urdu."""
+    text = re.sub(r"[^\w\s]", " ", (text or "").lower()).strip()
+    tokens = text.split()
+    normalized = []
+    for t in tokens:
+        t = _URDU_NORMALIZER.get(t, t)
+        normalized.append(t)
+    return " ".join(normalized)
 
-    # Exact keyword / question membership is the strongest signal, but we need
-    # context awareness: a generic keyword like "order" in "kitne din order
-    # aane mein" should NOT beat a delivery-time FAQ.  So we collect all exact
-    # keyword matches first, then apply a disambiguation pass.
-    exact_faqs: list[tuple[Faq, str]] = []          # (faq, matched_keyword)
-    for faq in ACTIVE.faqs:
-        question = _normalize_text(faq.question)
-        if question and question in text:
-            return faq                               # full question = instant win
-        for kw in faq.keywords:
-            if kw and _normalize_text(kw) in text:
-                exact_faqs.append((faq, kw))
-                break                                # one keyword per FAQ is enough
 
-    if exact_faqs:
-        # Disambiguation: if the query contains delivery-time context words,
-        # demote any FAQ whose only match was a generic single-word keyword
-        # like "order".  This lets "kitne din lagenge order aane mein" fall
-        # through to fuzzy/semantic instead of hitting the "place order" FAQ.
-        has_time_context = any(w in text for w in _DELIVERY_TIME_WORDS)
-        if has_time_context and len(exact_faqs) == 1:
-            faq, kw = exact_faqs[0]
-            if len(kw.split()) == 1:
-                pass  # skip single-word generic keyword — fall through
-            else:
-                return faq  # multi-word keyword is specific enough
-        elif len(exact_faqs) == 1:
-            return exact_faqs[0][0]
-        elif len(exact_faqs) > 1:
-            # Multiple FAQs matched — prefer the one whose keywords overlap most
-            best_faq, best_kw = exact_faqs[0]
-            best_score = 0
-            for faq, kw in exact_faqs:
-                kw_count = sum(1 for k in faq.keywords
-                               if k and _normalize_text(k) in text)
-                score = kw_count
-                if len(kw.split()) == 1 and has_time_context:
-                    score -= 2
-                if score > best_score:
-                    best_score, best_faq, best_kw = score, faq, kw
-            if best_score > 0:
-                return best_faq
+def _fuzzy_composite(text: str) -> tuple[Faq | None, float]:
+    """Per-FAQ composite score: question similarity + top-3 keywords + keyword density.
 
-    # Fuzzy-match the incoming query against FAQs and their keywords.
-    # For long queries, use partial matching against short keywords so that
-    # "deilivery charges kitnay hain" still matches "dilvery".
+    No single signal dominates — the question anchors the topic (40%),
+    top-3 keyword average prevents outlier hijacking (40%),
+    and keyword density rewards breadth (20%).
+    """
     best_faq: Faq | None = None
     best_score = 0.0
     for faq in ACTIVE.faqs:
         question = _normalize_text(faq.question)
-        best_score_for_faq = _similarity_ratio(text, question, partial=True)
-        if best_score_for_faq > best_score:
-            best_score, best_faq = best_score_for_faq, faq
+        q_score = _similarity_ratio(text, question, partial=True)
 
+        kw_scores = []
         for kw in faq.keywords:
             nkw = _normalize_text(kw)
-            # Use partial matching when query is significantly longer than keyword
             use_partial = len(text) > len(nkw) * 2
-            score = _similarity_ratio(text, nkw, partial=use_partial)
-            if score > best_score:
-                best_score, best_faq = score, faq
+            kw_scores.append(_similarity_ratio(text, nkw, partial=use_partial))
 
-    if best_score >= 85:
-        return best_faq
-    if best_score >= 75 and len(text) >= 20:
-        return best_faq
+        kw_scores.sort(reverse=True)
+        kw_top3_avg = sum(kw_scores[:3]) / max(len(kw_scores[:3]), 1)
+        kw_ratio = (sum(1 for s in kw_scores if s > 50) / max(len(kw_scores), 1)) * 100
 
+        composite = q_score * 0.4 + kw_top3_avg * 0.4 + kw_ratio * 0.2
+        if composite > best_score:
+            best_score = composite
+            best_faq = faq
+
+    return best_faq, best_score
+
+
+def match_faq(message: str) -> Faq | None:
+    """Three-layer FAQ matching. Returns the best FAQ or None.
+
+    Layer 1 — Exact match (highest priority)
+        Question substring or exact keyword in query → instant return.
+        No false positives because the keyword must appear verbatim.
+        Single-word keywords are ambiguous and fall through to Layers 2/3.
+
+    Layer 2 — Semantic embedding match (primary, context-aware)
+        Cosine similarity on sentence-transformer embeddings.
+        Handles Roman Urdu paraphrases and typos that keyword lists miss.
+        Threshold: FAQ_SEMANTIC_THRESHOLD (default 0.30).
+        Runs BEFORE fuzzy because it understands full-sentence context,
+        preventing single common keywords (e.g. "order") from hijacking
+        the match via partial-ratio in the fuzzy layer.
+
+    Layer 3 — Fuzzy composite (high-confidence fallback)
+        Per-FAQ composite of question similarity + top-3 keywords + density.
+        Only reached when semantic confidence is below threshold.
+        Threshold: FAQ_FUZZY_THRESHOLD (default 75).
+    """
+    text = _normalize_query(message)
+    if not text:
+        return None
+
+    # --- Layer 1: Exact match ---
+    # Collect all exact matches, then disambiguate.
+    # Single-word generic keywords (e.g. "order") can match the wrong FAQ
+    # ("order" in "kitne din lagenge order aane mein" hits "place order").
+    # If multiple FAQs match or the only match is a single-word keyword,
+    # fall through to embedding/fuzzy which do full-context matching.
+    exact_matches = []
+    for faq in ACTIVE.faqs:
+        question = _normalize_text(faq.question)
+        if question and question in text:
+            return faq
+        for kw in faq.keywords:
+            if kw and _normalize_text(kw) in text:
+                exact_matches.append((faq, kw))
+                break
+
+    if len(exact_matches) == 1:
+        faq, kw = exact_matches[0]
+        # Multi-word keywords are specific enough — return immediately
+        if len(kw.split()) > 1:
+            return faq
+        # Single-word keyword is ambiguous — fall through
+    elif len(exact_matches) > 1:
+        # Multiple FAQs matched — ambiguous, fall through to embedding/fuzzy
+        pass
+
+    # --- Layer 2: Semantic embedding (primary) ---
+    # Runs before fuzzy because it understands full-sentence context,
+    # preventing single common keywords from hijacking the match.
     semantic_faq, semantic_score = _semantic_match_faq(message)
-    if semantic_faq is not None and semantic_score >= 0.72:
+    if semantic_faq is not None and semantic_score >= FAQ_SEMANTIC_THRESHOLD:
         return semantic_faq
-    if semantic_faq is not None and semantic_score >= 0.65 and len(text) >= 20:
-        return semantic_faq
+
+    # --- Layer 3: Fuzzy composite (high-confidence fallback) ---
+    fuzzy_faq, fuzzy_score = _fuzzy_composite(text)
+    if fuzzy_faq is not None:
+        threshold = FAQ_FUZZY_THRESHOLD_LONG if len(text) >= 20 else FAQ_FUZZY_THRESHOLD
+        if fuzzy_score >= threshold:
+            return fuzzy_faq
 
     return None
 
