@@ -11,6 +11,24 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+from typing import Any
+
+try:
+    from rapidfuzz.fuzz import ratio as _fuzz_ratio, partial_ratio as _fuzz_partial
+except ImportError:  # pragma: no cover
+    _fuzz_ratio = None
+    _fuzz_partial = None
+
+try:
+    from sentence_transformers import SentenceTransformer
+    import numpy as np
+except ImportError:  # pragma: no cover
+    SentenceTransformer = None  # type: ignore[assignment]
+    np = None  # type: ignore[assignment]
+
+_semantic_model: Any = None
+_faq_embeddings: Any = None
 
 
 @dataclass
@@ -120,8 +138,9 @@ ACTIVE: Catalog = SEED
 
 
 def set_active(catalog: Catalog) -> None:
-    global ACTIVE
+    global ACTIVE, _faq_embeddings
     ACTIVE = catalog
+    _faq_embeddings = None
 
 
 # Preferred display order; anything unknown is appended after these.
@@ -153,11 +172,186 @@ def build_menu(pairs: list[tuple[str, str]]) -> list[MenuItem]:
 
 # --- Query functions the states call ---
 
+
+def _normalize_text(text: str) -> str:
+    """Lowercase and remove punctuation so matching is more forgiving."""
+    return re.sub(r"[^\w\s]", " ", (text or "").lower()).strip()
+
+
+def _similarity_ratio(a: str, b: str, partial: bool = False) -> float:
+    """Return a 0-100 similarity score, with a RapidFuzz backend if installed.
+
+    When *partial* is True (and RapidFuzz is available), use partial_ratio
+    which finds the best matching substring — useful when comparing a long
+    user query against a short keyword (e.g. "deilivery charges kitnay hain"
+    vs "dilvery").
+    """
+    if not a or not b:
+        return 0.0
+    if _fuzz_ratio is not None and _fuzz_partial is not None:
+        if partial:
+            return _fuzz_partial(a, b)
+        return _fuzz_ratio(a, b)
+    return SequenceMatcher(None, a, b).ratio() * 100
+
+
+def _semantic_available() -> bool:
+    return SentenceTransformer is not None and np is not None
+
+
+def _semantic_text_for_faq(faq: Faq) -> str:
+    return f"{faq.question}. {' '.join(faq.keywords)}".strip()
+
+
+def _load_semantic_model() -> Any:
+    global _semantic_model
+    if _semantic_model is not None:
+        return _semantic_model
+    if not _semantic_available():
+        return None
+    try:
+        _semantic_model = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
+    except Exception:
+        _semantic_model = None
+    return _semantic_model
+
+
+def _ensure_faq_embeddings() -> None:
+    global _faq_embeddings
+    if _faq_embeddings is not None or not _semantic_available():
+        return
+    model = _load_semantic_model()
+    if model is None:
+        return
+    texts = [_semantic_text_for_faq(faq) for faq in ACTIVE.faqs]
+    if not texts:
+        _faq_embeddings = np.zeros((0, 0), dtype=np.float32)
+        return
+    _faq_embeddings = model.encode(texts, convert_to_numpy=True, normalize_embeddings=True)
+
+
+def _semantic_match_faq(message: str) -> tuple[Faq | None, float]:
+    if not _semantic_available() or not ACTIVE.faqs:
+        return None, 0.0
+    _ensure_faq_embeddings()
+    if _faq_embeddings is None or _faq_embeddings.size == 0:
+        return None, 0.0
+
+    model = _load_semantic_model()
+    if model is None:
+        return None, 0.0
+
+    query_embedding = model.encode(_normalize_text(message), convert_to_numpy=True, normalize_embeddings=True)
+    scores = np.dot(_faq_embeddings, query_embedding)
+    if scores.size == 0:
+        return None, 0.0
+
+    best_idx = int(np.argmax(scores))
+    return ACTIVE.faqs[best_idx], float(scores[best_idx])
+
+
+_DELIVERY_TIME_WORDS = {"din", "days", "time", "kab", "kitne", "lagenge",
+                         "arrive", "milega", "when", "long", "take"}
+
+
 def match_faq(message: str) -> Faq | None:
-    text = message.lower()
+    text = _normalize_text(message)
+    if not text:
+        return None
+
+    # Exact keyword / question membership is the strongest signal, but we need
+    # context awareness: a generic keyword like "order" in "kitne din order
+    # aane mein" should NOT beat a delivery-time FAQ.  So we collect all exact
+    # keyword matches first, then apply a disambiguation pass.
+    exact_faqs: list[tuple[Faq, str]] = []          # (faq, matched_keyword)
     for faq in ACTIVE.faqs:
-        if any(kw and kw in text for kw in faq.keywords):
+        question = _normalize_text(faq.question)
+        if question and question in text:
+            return faq                               # full question = instant win
+        for kw in faq.keywords:
+            if kw and _normalize_text(kw) in text:
+                exact_faqs.append((faq, kw))
+                break                                # one keyword per FAQ is enough
+
+    if exact_faqs:
+        # Disambiguation: if the query contains delivery-time context words,
+        # demote any FAQ whose only match was a generic single-word keyword
+        # like "order".  This lets "kitne din lagenge order aane mein" fall
+        # through to fuzzy/semantic instead of hitting the "place order" FAQ.
+        has_time_context = any(w in text for w in _DELIVERY_TIME_WORDS)
+        if has_time_context and len(exact_faqs) == 1:
+            faq, kw = exact_faqs[0]
+            if len(kw.split()) == 1:
+                pass  # skip single-word generic keyword — fall through
+            else:
+                return faq  # multi-word keyword is specific enough
+        elif len(exact_faqs) == 1:
+            return exact_faqs[0][0]
+        elif len(exact_faqs) > 1:
+            # Multiple FAQs matched — prefer the one whose keywords overlap most
+            best_faq, best_kw = exact_faqs[0]
+            best_score = 0
+            for faq, kw in exact_faqs:
+                kw_count = sum(1 for k in faq.keywords
+                               if k and _normalize_text(k) in text)
+                score = kw_count
+                if len(kw.split()) == 1 and has_time_context:
+                    score -= 2
+                if score > best_score:
+                    best_score, best_faq, best_kw = score, faq, kw
+            if best_score > 0:
+                return best_faq
+
+    # Fuzzy-match the incoming query against FAQs and their keywords.
+    # For long queries, use partial matching against short keywords so that
+    # "deilivery charges kitnay hain" still matches "dilvery".
+    best_faq: Faq | None = None
+    best_score = 0.0
+    for faq in ACTIVE.faqs:
+        question = _normalize_text(faq.question)
+        best_score_for_faq = _similarity_ratio(text, question, partial=True)
+        if best_score_for_faq > best_score:
+            best_score, best_faq = best_score_for_faq, faq
+
+        for kw in faq.keywords:
+            nkw = _normalize_text(kw)
+            # Use partial matching when query is significantly longer than keyword
+            use_partial = len(text) > len(nkw) * 2
+            score = _similarity_ratio(text, nkw, partial=use_partial)
+            if score > best_score:
+                best_score, best_faq = score, faq
+
+    if best_score >= 85:
+        return best_faq
+    if best_score >= 75 and len(text) >= 20:
+        return best_faq
+
+    semantic_faq, semantic_score = _semantic_match_faq(message)
+    if semantic_faq is not None and semantic_score >= 0.72:
+        return semantic_faq
+    if semantic_faq is not None and semantic_score >= 0.65 and len(text) >= 20:
+        return semantic_faq
+
+    return None
+
+
+def match_faq_exact(message: str) -> Faq | None:
+    """Exact keyword/question match only — no fuzzy, no semantic.
+
+    Used by the escalation guard so that "return policy" (which contains the
+    escalation keyword "return") is answered as a FAQ, while "I want to talk
+    to a human" (no FAQ keyword) still triggers handoff.
+    """
+    text = _normalize_text(message)
+    if not text:
+        return None
+    for faq in ACTIVE.faqs:
+        question = _normalize_text(faq.question)
+        if question and question in text:
             return faq
+        for kw in faq.keywords:
+            if kw and _normalize_text(kw) in text:
+                return faq
     return None
 
 

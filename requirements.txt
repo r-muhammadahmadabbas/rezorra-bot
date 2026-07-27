@@ -5,3 +5,8 @@ python-dotenv==1.0.1
 sqlalchemy[asyncio]==2.0.36
 asyncpg==0.30.0
 greenlet==3.1.1
+
+# Optional dependencies for better FAQ matching
+rapidfuzz==3.0.0
+sentence-transformers==2.2.2
+numpy==1.26.5

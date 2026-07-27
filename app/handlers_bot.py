@@ -36,10 +36,12 @@ async def handle(msg: IncomingMessage, wa: Sender) -> None:
     if msg.profile_name and not ctx.customer_name:
         ctx.customer_name = msg.profile_name
 
-    # Explicit request for a human wins from any state - but a genuine FAQ
-    # ("return policy") must NOT trigger handoff just because the DB lists
-    # "return" as an escalation keyword. So FAQs take precedence.
-    if (data.is_escalation(text) and not data.match_faq(text)
+    # Explicit request for a human wins from any state - unless the text also
+    # contains an exact FAQ keyword (e.g. "return policy" has "return" which is
+    # an escalation keyword, but the user is asking about the return policy, not
+    # requesting a human).  We only check exact keywords here, not fuzzy/semantic,
+    # so "I want to talk to a human" (no FAQ keyword) still triggers handoff.
+    if (data.is_escalation(text) and not data.match_faq_exact(text)
             and not isinstance(ctx.current_state, HandoffState)):
         ctx.current_state = HandoffState()
         ctx.unrecognized_count = 0

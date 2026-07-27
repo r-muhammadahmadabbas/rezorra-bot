@@ -33,7 +33,13 @@ class HandoffState(State):
                 transition.next_state = MainMenuState()
             return transition
 
-        # Free text: stay muted, a human would reply here.
+        # Free text: try FAQ first (user might have a quick question while waiting).
+        faq = data.match_faq(text)
+        if faq:
+            return Transition(None, faq.answer + "\n\nYou're still connected to our team.",
+                              {"unrecognized_count": 0})
+
+        # No FAQ match: stay muted, a human would reply here.
         return Transition(
             None,
             "You're connected to our team - someone will reply here shortly. "
