@@ -64,18 +64,20 @@ def _parse_message(raw: dict[str, Any], names: dict[str, str]) -> IncomingMessag
         interactive = raw.get("interactive", {})
         itype = interactive.get("type")
 
-        if itype == "button_reply":
-            reply = interactive["button_reply"]
+        if itype in ("button_reply", "list_reply"):
+            reply = interactive[itype]
+            reply_id = reply.get("id")
+            # A tap without an id is useless - we can't tell which option was
+            # chosen. Treat it as unsupported so the bot asks for a menu tap
+            # instead of routing on garbage.
+            if not reply_id:
+                log.warning("interactive reply without id type=%s from=%s", itype, user_id)
+                return IncomingMessage(type="unsupported", **common)
             return IncomingMessage(
-                type="button", reply_id=reply.get("id"),
-                reply_title=reply.get("title"), **common,
-            )
-
-        if itype == "list_reply":
-            reply = interactive["list_reply"]
-            return IncomingMessage(
-                type="list", reply_id=reply.get("id"),
-                reply_title=reply.get("title"), **common,
+                type="button" if itype == "button_reply" else "list",
+                reply_id=reply_id,
+                reply_title=reply.get("title"),
+                **common,
             )
 
     # Images, audio, location, template button taps, etc. The flow engine decides
