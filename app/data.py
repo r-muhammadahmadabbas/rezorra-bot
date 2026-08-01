@@ -419,6 +419,20 @@ def menu_item_for(number: str) -> MenuItem | None:
     return None
 
 
+def menu_intent_for(text: str) -> MenuItem | None:
+    """Match a menu item by its canonical intent string.
+
+    This is what comes back when the user taps a native list row: the row's
+    `id` is set to the intent (e.g. "price"), so we route on it directly
+    instead of requiring a typed number.
+    """
+    t = (text or "").strip().lower()
+    for item in ACTIVE.menu:
+        if item.intent == t:
+            return item
+    return None
+
+
 def delivery_answer() -> str:
     wanted = ("delivery", "cod", "cash on delivery")
     parts = [f.answer for f in ACTIVE.faqs
@@ -438,14 +452,12 @@ def format_main_menu(header: str = "") -> str:
 def format_prices() -> str:
     lines = ["*Our prices:*"]
     lines += [f"- {p.name}: Rs. {int(p.price)}" for p in ACTIVE.products]
-    lines.append("\nType a number for something else, or MENU for the options.")
     return "\n".join(lines)
 
 
 def format_sizes() -> str:
     lines = ["*Available sizes:*"]
     lines += [f"- {p.name}: {', '.join(p.sizes) if p.sizes else 'N/A'}" for p in ACTIVE.products]
-    lines.append("\nType MENU for the options.")
     return "\n".join(lines)
 
 
@@ -454,7 +466,6 @@ def format_stock() -> str:
     for p in ACTIVE.products:
         tag = "Low stock!" if p.stock <= 10 else "In stock"
         lines.append(f"- {p.name}: {p.stock} units ({tag})")
-    lines.append("\nType MENU for the options.")
     return "\n".join(lines)
 
 
@@ -462,5 +473,4 @@ def format_recommendation() -> str:
     lines = ["*Popular picks:*"]
     for p in sorted(ACTIVE.products, key=lambda x: x.stock, reverse=True)[:3]:
         lines.append(f"- {p.name}: Rs. {int(p.price)} ({', '.join(p.sizes) if p.sizes else 'N/A'})")
-    lines.append("\nType MENU for the options.")
     return "\n".join(lines)
