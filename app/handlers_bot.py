@@ -64,9 +64,25 @@ async def handle(msg: IncomingMessage, wa: Sender) -> None:
         return
 
     text = msg.value
+
+    # A tap always carries an id, but be defensive: an empty value would feed
+    # garbage into the state machine (and the stuck counter). Ask for a menu
+    # tap instead.
+    if not text.strip():
+        await wa.send_text(msg.user_id,
+                           "Please use the menu buttons below to continue, or type a message.")
+        return
+
     ctx = session_store.get_or_create(msg.user_id)
     if msg.profile_name and not ctx.customer_name:
         ctx.customer_name = msg.profile_name
+
+    # Interactive taps are logged differently so debugging/demoing the flow
+    # shows what the user actually tapped ("price" vs its visible label "Prices").
+    if msg.is_interactive:
+        log.info("TAP user=%s id=%r title=%r", msg.user_id, text, msg.reply_title)
+    else:
+        log.info("TXT user=%s text=%r", msg.user_id, text)
 
     # Explicit request for a human wins from any state - unless the text also
     # contains an exact FAQ keyword (e.g. "return policy" has "return" which is

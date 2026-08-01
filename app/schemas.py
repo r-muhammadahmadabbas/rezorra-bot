@@ -31,5 +31,7 @@ class IncomingMessage:
         """What the user 'said' - the reply id for taps, the text otherwise.
 
         Match on this. For taps it is the stable id, never the visible label.
+        Always returns a string ('' when a reply came without an id), so
+        handlers never crash on None.
         """
-        return self.reply_id if self.is_interactive else (self.text or "")
+        return (self.reply_id or "") if self.is_interactive else (self.text or "")
