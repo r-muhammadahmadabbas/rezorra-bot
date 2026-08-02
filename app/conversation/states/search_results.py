@@ -1,89 +1,144 @@
-"""Display paginated product search results."""
+"""Display and paginate Dev 2's ranked product-search results."""
+from __future__ import annotations
 
 from app import data
 from app.conversation.state import State
 from app.conversation.transition import Transition
-from app.conversation.states.main_menu import MainMenuState
+from app.product_search import ProductMatch, SearchPage
 
 
-RESULTS_PAGE_SIZE = 5
+RESULTS_PAGE_SIZE = 3
 
 MAIN_MENU_COMMANDS = {
-    "menu",
-    "main menu",
-    "start",
-    "hi",
-    "hello",
+    "menu", "main menu", "main_menu", "start", "hi", "hello",
 }
+BACK_COMMANDS = {"back", "nav_back"}
+SHOW_MORE_COMMANDS = {"show more", "show_more"}
 
-BACK_COMMAND = "back"
-SHOW_MORE_COMMAND = "show more"
+
+def _product_payload(match: ProductMatch) -> dict:
+    product = match.product
+    return {
+        "id": product.id or "",
+        "name": product.name,
+        "price": product.price,
+        "image_url": product.image_url,
+        "product_url": product.product_url,
+        "score": round(match.score, 4),
+    }
+
+
+def _format_results(page: SearchPage) -> str:
+    lines = ["Here are the closest matches:"]
+    for number, match in enumerate(page.results, 1):
+        product = match.product
+        lines.append(f"\n{number}. *{product.name[:80]}*")
+        lines.append(f"Rs. {int(product.price):,}")
+        if product.product_url:
+            # Keep the interactive body below WhatsApp's 1,024-character cap.
+            lines.append(product.product_url[:200])
+    return "\n".join(lines)
+
+
+def _navigation_buttons(page: SearchPage) -> list[dict]:
+    buttons = []
+    if page.has_more:
+        buttons.append({"id": "show_more", "title": "Show More"})
+    buttons.extend([
+        {"id": "back", "title": "Back"},
+        {"id": "main_menu", "title": "Main Menu"},
+    ])
+    return buttons
+
+
+def _clear_search(context) -> None:
+    for key in ("search_query", "search_results", "search_next_offset", "search_total_matches"):
+        context.session_data.pop(key, None)
+
+
+def search_results_transition(context, page: SearchPage) -> Transition:
+    """Persist one result page and render it with tappable navigation."""
+    context.session_data["search_query"] = page.query
+    context.session_data["search_results"] = page.results
+    context.session_data["search_next_offset"] = page.next_offset
+    context.session_data["search_total_matches"] = page.total_matches
+
+    reply = _format_results(page)
+    if not page.has_more:
+        reply += "\n\nNo more close matches are available."
+
+    return Transition(
+        next_state=SearchResultsState(),
+        reply_text=reply,
+        context_updates={"unrecognized_count": 0},
+        metadata={
+            "products": [_product_payload(match) for match in page.results],
+            "interactive": {
+                "type": "buttons",
+                "body": reply,
+                "buttons": _navigation_buttons(page),
+            },
+        },
+    )
 
 
 class SearchResultsState(State):
-    """Display search results a page at a time."""
+    """Continue, restart or leave the active product search."""
 
     def handle(self, context, message):
-        """Return the next page of results or a navigation transition."""
-        text = str(message).strip().lower()
+        command = str(message).strip().lower()
 
-        if text in MAIN_MENU_COMMANDS:
-            return Transition(
-                next_state=MainMenuState(),
-                reply_text=data.format_main_menu(),
-                context_updates={"unrecognized_count": 0},
-            )
+        if command in MAIN_MENU_COMMANDS:
+            from app.conversation.states.main_menu import MainMenuState, menu_transition
+            _clear_search(context)
+            return menu_transition(next_state=MainMenuState())
 
-        if text == BACK_COMMAND:
+        if command in BACK_COMMANDS:
+            from app.conversation.states.main_menu import content_transition
             from app.conversation.states.search_query import SearchQueryState
-
-            return Transition(
+            _clear_search(context)
+            return content_transition(
+                "Tell me what you want to search for.",
                 next_state=SearchQueryState(),
-                reply_text="Please type the name of the product you're looking for.",
-                context_updates={"unrecognized_count": 0},
             )
 
-        search_results = context.session_data.get("search_results", [])
+        if command in SHOW_MORE_COMMANDS:
+            query = context.session_data.get("search_query", "")
+            next_offset = context.session_data.get("search_next_offset")
+            if not query or next_offset is None:
+                from app.conversation.states.main_menu import content_transition
+                return content_transition(
+                    "There are no more close matches. You can search again or return to the menu.",
+                    next_state=SearchResultsState(),
+                    buttons=[
+                        {"id": "back", "title": "Back"},
+                        {"id": "main_menu", "title": "Main Menu"},
+                    ],
+                )
 
-        if not search_results:
-            return Transition(
-                next_state=MainMenuState(),
-                reply_text="Your previous search has expired. Please start again.",
-                context_updates={"unrecognized_count": 0},
+            page = data.search_products(
+                query, offset=int(next_offset), limit=RESULTS_PAGE_SIZE
             )
+            if not page.results:
+                context.session_data["search_next_offset"] = None
+                from app.conversation.states.main_menu import content_transition
+                return content_transition(
+                    "There are no more close matches. Try a new search or return to the menu.",
+                    next_state=SearchResultsState(),
+                    buttons=[
+                        {"id": "back", "title": "Back"},
+                        {"id": "main_menu", "title": "Main Menu"},
+                    ],
+                )
+            return search_results_transition(context, page)
 
-        results_offset = context.session_data.get("results_offset", 0)
-
-        if results_offset != 0 and text != SHOW_MORE_COMMAND:
-            return Transition(
-                next_state=SearchResultsState(),
-                reply_text=(
-                    "Please type SHOW MORE to continue, BACK to search again, "
-                    "or MENU for the main menu."
-                ),
-                context_updates={"unrecognized_count": 0},
-            )
-
-        page = search_results[results_offset : results_offset + RESULTS_PAGE_SIZE]
-        new_offset = results_offset + len(page)
-        context.session_data["results_offset"] = new_offset
-
-        formatted_reply = "\n".join(str(product) for product in page)
-        if new_offset < len(search_results):
-            formatted_reply += (
-                "\nType SHOW MORE to see more products."
-                "\nType BACK to search again."
-                "\nType MENU for the main menu."
-            )
-        else:
-            formatted_reply += (
-                "\nNo more matching products found."
-                "\nType BACK to search again."
-                "\nType MENU for the main menu."
-            )
-
-        return Transition(
+        from app.conversation.states.main_menu import content_transition
+        return content_transition(
+            "Use Show More for the next matches, Back for a new search, or Main Menu.",
             next_state=SearchResultsState(),
-            reply_text=formatted_reply,
-            context_updates={"unrecognized_count": 0},
+            buttons=[
+                {"id": "show_more", "title": "Show More"},
+                {"id": "back", "title": "Back"},
+                {"id": "main_menu", "title": "Main Menu"},
+            ],
         )

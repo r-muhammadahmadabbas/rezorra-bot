@@ -123,7 +123,12 @@ def _route_intent(intent: str) -> Transition:
     if intent == "delivery":
         return content_transition(data.delivery_answer())
     if intent == "recommendation":
-        return content_transition(data.format_recommendation())
+        from app.conversation.states.search_query import SearchQueryState
+        return content_transition(
+            "Tell me what you want. You can describe the product, colour, style, "
+            "occasion or size in your own words.",
+            next_state=SearchQueryState(),
+        )
     if intent == "faq":
         from app.conversation.states.faq import FAQState
         return content_transition(

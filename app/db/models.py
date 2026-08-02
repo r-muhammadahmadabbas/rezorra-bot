@@ -32,6 +32,11 @@ class Product(Base):
     description = Column(String)
     base_price = Column(Float)
     sale_price = Column(Float)
+    # Public URLs are required by the WhatsApp product-result presentation.
+    # The corresponding Supabase columns must exist before DB-backed catalog
+    # loading is enabled in production.
+    image_url = Column(String)
+    product_url = Column(String)
     is_active = Column(Boolean, default=True)
     tags = Column(ARRAY(String))
     best_for = Column(ARRAY(String))

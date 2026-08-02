@@ -1,9 +1,8 @@
-"""Handle product search queries."""
+"""Collect a free-text product request and run Dev 2's ranked search."""
 
 from app import data
 from app.conversation.state import State
-from app.conversation.transition import Transition
-from app.conversation.states.main_menu import MainMenuState
+from app.conversation.states.main_menu import MainMenuState, content_transition, menu_transition
 
 
 class SearchQueryState(State):
@@ -11,42 +10,29 @@ class SearchQueryState(State):
 
     def handle(self, context, message):
         """Return the next transition for a product search query."""
-        text = str(message).strip().lower()
+        query = str(message).strip()
+        command = query.lower()
 
-        if not text:
-            return Transition(
+        if not query:
+            return content_transition(
+                "Tell me what you want. For example: blue T-shirt without a collar.",
                 next_state=SearchQueryState(),
-                reply_text="Please type a product name.",
-                context_updates={"unrecognized_count": 0},
             )
 
-        if text in {"menu", "main menu", "start", "hi", "hello"}:
-            return Transition(
-                next_state=MainMenuState(),
-                reply_text=data.format_main_menu(),
-                context_updates={"unrecognized_count": 0},
-            )
+        if command in {"menu", "main menu", "main_menu", "start", "hi", "hello"}:
+            return menu_transition(next_state=MainMenuState())
 
-        results = data.search_products(text)
-
-        if not results:
-            return Transition(
-                next_state=SearchQueryState(),
-                reply_text=(
-                    "Sorry, I couldn't find any matching products. "
-                    "Please try another product name."
-                ),
-                context_updates={"unrecognized_count": 0},
-            )
-
-        context.session_data["search_results"] = results
-        context.session_data["results_offset"] = 0
-        context.session_data["search_query"] = text
-
-        from app.conversation.states.search_results import SearchResultsState
-
-        return Transition(
-            next_state=SearchResultsState(),
-            reply_text="",
-            context_updates={"unrecognized_count": 0},
+        from app.conversation.states.search_results import (
+            RESULTS_PAGE_SIZE,
+            search_results_transition,
         )
+
+        page = data.search_products(query, limit=RESULTS_PAGE_SIZE)
+        if page.no_match:
+            return content_transition(
+                "I couldn't find a close enough match. Please describe the item "
+                "another way, including its colour, style or occasion.",
+                next_state=SearchQueryState(),
+            )
+
+        return search_results_transition(context, page)

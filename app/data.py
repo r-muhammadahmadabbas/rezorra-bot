@@ -38,6 +38,14 @@ class Product:
     sizes: list[str]
     stock: int
     description: str = ""
+    # Stable catalog identity and presentation/matching fields.  The defaults
+    # keep the offline seed and existing callers backwards compatible.
+    id: str | None = None
+    image_url: str = ""
+    product_url: str = ""
+    colors: list[str] = field(default_factory=list)
+    tags: list[str] = field(default_factory=list)
+    best_for: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -94,13 +102,21 @@ class Catalog:
 SEED = Catalog(
     products=[
         Product("Floral Lawn Suit", 3850, ["S", "M", "L", "XL"], 45,
-                "Premium 3-piece printed lawn suit with chiffon dupatta."),
+                "Premium 3-piece printed lawn suit with chiffon dupatta.",
+                id="seed-floral-lawn-suit", tags=["lawn", "printed", "3-piece"],
+                best_for=["summer", "eid", "everyday"]),
         Product("Embroidered Kurti", 2490, ["S", "M", "L"], 20,
-                "Elegant 1-piece cotton kurti with delicate embroidery."),
+                "Elegant 1-piece cotton kurti with delicate embroidery.",
+                id="seed-embroidered-kurti", tags=["embroidered", "cotton", "kurti"],
+                best_for=["eid", "casual", "office"]),
         Product("Classic Cotton Trouser", 1450, ["S", "M", "L", "XL"], 60,
-                "Slim-fit comfortable cotton trouser."),
+                "Slim-fit comfortable cotton trouser.",
+                id="seed-classic-cotton-trouser", tags=["cotton", "trouser", "pants"],
+                best_for=["everyday", "office"]),
         Product("Silk Party Shirt", 4800, ["M", "L"], 5,
-                "Luxurious pure silk printed shirt with hand-crafted embellishments."),
+                "Luxurious pure silk printed shirt with hand-crafted embellishments.",
+                id="seed-silk-party-shirt", tags=["silk", "printed", "party"],
+                best_for=["party", "formal", "wedding"]),
     ],
     faqs=[
         Faq("What are your delivery charges?",
@@ -124,9 +140,10 @@ SEED = Catalog(
         MenuItem("2", "Sizes & fit", "sizes"),
         MenuItem("3", "Stock availability", "stock"),
         MenuItem("4", "Delivery & COD", "delivery"),
-        MenuItem("5", "Place an order", "order"),
-        MenuItem("6", "Ask a question (FAQ)", "faq"),
-        MenuItem("7", "Talk to a human agent", "agent"),
+        MenuItem("5", "Find products", "recommendation"),
+        MenuItem("6", "Place an order", "order"),
+        MenuItem("7", "Ask a question (FAQ)", "faq"),
+        MenuItem("8", "Talk to a human agent", "agent"),
     ],
     escalation_keywords=[
         "agent", "human", "representative", "operator",
@@ -141,6 +158,15 @@ def set_active(catalog: Catalog) -> None:
     global ACTIVE, _faq_embeddings
     ACTIVE = catalog
     _faq_embeddings = None
+    # Product search keeps its own derived index.  Import lazily to avoid a
+    # module cycle (`product_search` reads the active catalog from this module).
+    try:
+        from app.product_search import invalidate_product_index
+        invalidate_product_index()
+    except ImportError:
+        # Import-time callers and minimal tooling may not have the search module
+        # available yet; the next search will build its index lazily.
+        pass
 
 
 # Preferred display order; anything unknown is appended after these.
@@ -149,7 +175,7 @@ MENU_ORDER = ["price", "sizes", "stock", "delivery", "recommendation", "order", 
 # Default labels used when the DB doesn't supply one (e.g. the injected FAQ option).
 DEFAULT_LABELS = {
     "price": "Prices", "sizes": "Sizes & fit", "stock": "Stock availability",
-    "delivery": "Delivery & COD", "recommendation": "Product recommendation",
+    "delivery": "Delivery & COD", "recommendation": "Find products",
     "order": "Place an order", "faq": "Ask a question (FAQ)", "agent": "Talk to a human agent",
 }
 
@@ -163,7 +189,9 @@ def build_menu(pairs: list[tuple[str, str]]) -> list[MenuItem]:
         if intent and intent not in label_by_intent:
             label_by_intent[intent] = label.strip() or DEFAULT_LABELS.get(intent, intent.title())
 
-    # Guarantee an FAQ entry even if the DB has none.
+    # Product discovery and FAQs are core flows even if an older DB menu has
+    # not been updated yet.
+    label_by_intent.setdefault("recommendation", DEFAULT_LABELS["recommendation"])
     label_by_intent.setdefault("faq", DEFAULT_LABELS["faq"])
 
     ordered = sorted(label_by_intent, key=lambda i: MENU_ORDER.index(i) if i in MENU_ORDER else len(MENU_ORDER))
@@ -438,6 +466,16 @@ def delivery_answer() -> str:
     parts = [f.answer for f in ACTIVE.faqs
              if any(w in (f.question + " " + " ".join(f.keywords)).lower() for w in wanted)]
     return "\n".join(parts) if parts else "Please ask us about delivery and we'll help."
+
+
+def search_products(message: str, *, offset: int = 0, limit: int = 5):
+    """Search the active catalog through Dev 2's ranked product-search layer.
+
+    Kept in this repository facade because conversation states already consume
+    synchronous catalog operations from ``app.data``.
+    """
+    from app.product_search import search_products as ranked_search
+    return ranked_search(message, offset=offset, limit=limit)
 
 
 # --- Formatting helpers ---
