@@ -113,12 +113,12 @@ def resume_transition(context) -> Transition:
         )
 
     has_more = bool(_data.search_products(query, offset=len(results), limit=1))
-    from app.conversation.states.search_results import SearchResultsState, _format_page
-    reply   = _format_page(results, query, start_num=1)
-    buttons = ([{"id": "show_more", "title": "Show More 👇"},
-                {"id": "main_menu", "title": "Main Menu"}]
-               if has_more else
-               [{"id": "main_menu", "title": "Main Menu"}])
+    from app.conversation.states.search_results import (
+        SearchResultsState,
+        page_cards_payload,
+        _format_page,
+    )
+    reply = _format_page(results, query, start_num=1)
     if not has_more:
         reply += "\n\n\u2705 That's all the products matching your search."
 
@@ -127,11 +127,7 @@ def resume_transition(context) -> Transition:
         reply,
         {"unrecognized_count": 0,
          "search_query": query, "search_offset": len(results)},
-        metadata={"interactive": {
-            "type":    "buttons",
-            "body":    reply[:1000],
-            "buttons": buttons,
-        }},
+        metadata={"interactive": page_cards_payload(results, has_more)},
     )
 
 

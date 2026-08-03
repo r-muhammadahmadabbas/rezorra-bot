@@ -96,13 +96,11 @@ def _run_search(query: str, context) -> Transition:
     has_more = bool(data.search_products(query, offset=len(results), limit=1))
     next_offset = len(results)
 
-    reply   = _format_page(results, query, start_num=1)
-    buttons = [_BTN_SHOW_MORE, _BTN_MAIN_MENU] if has_more else [_BTN_MAIN_MENU]
-
+    reply = _format_page(results, query, start_num=1)
     if not has_more:
         reply += "\n\n✅ That's all the products matching your search."
 
-    from app.conversation.states.search_results import SearchResultsState
+    from app.conversation.states.search_results import SearchResultsState, page_cards_payload
     return Transition(
         SearchResultsState(),
         reply,
@@ -111,11 +109,7 @@ def _run_search(query: str, context) -> Transition:
             "search_query":  query,
             "search_offset": next_offset,
         },
-        metadata={"interactive": {
-            "type":    "buttons",
-            "body":    reply[:1000],   # WhatsApp body cap: 1024 chars
-            "buttons": buttons,
-        }},
+        metadata={"interactive": page_cards_payload(results, has_more)},
     )
 
 
