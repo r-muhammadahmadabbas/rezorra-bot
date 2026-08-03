@@ -13,6 +13,7 @@ from app.senders.base import (
     Row,
     Sender,
     validate_buttons,
+    validate_image_card,
     validate_rows,
     validate_text,
 )
@@ -72,6 +73,25 @@ class CloudAPISender(Sender):
                     ]
                 },
             },
+        })
+
+    async def send_image_card(
+        self,
+        user_id: str,
+        image_url: str,
+        caption: str,
+        link: str = "",
+    ) -> None:
+        validate_image_card(image_url, caption)
+        caption_text = caption
+        if link:
+            caption_text += f"\n\n🔗 {link}"
+        await self._post({
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": user_id,
+            "type": "image",
+            "image": {"link": image_url, "caption": caption_text},
         })
 
     async def send_list(

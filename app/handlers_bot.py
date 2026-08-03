@@ -50,6 +50,23 @@ async def _send_reply(wa: Sender, user_id: str, transition: Transition) -> None:
     elif payload.get("type") == "buttons":
         buttons = [Button(b["id"], b["title"]) for b in payload["buttons"]]
         await wa.send_buttons(user_id, body=payload.get("body", ""), buttons=buttons)
+    elif payload.get("type") == "cards":
+        for card in payload.get("cards", []):
+            if card.get("image_url"):
+                await wa.send_image_card(
+                    user_id,
+                    image_url=card["image_url"],
+                    caption=card.get("caption", ""),
+                    link=card.get("link", ""),
+                )
+            else:
+                text = card.get("caption", "")
+                if card.get("link"):
+                    text += f"\n🔗 {card['link']}"
+                await wa.send_text(user_id, text)
+        buttons = [Button(b["id"], b["title"]) for b in payload.get("buttons", [])]
+        if buttons:
+            await wa.send_buttons(user_id, body="What would you like to do?", buttons=buttons)
     else:
         # Unknown interactive type - never lose the user's reply.
         await wa.send_text(user_id, transition.reply_text)

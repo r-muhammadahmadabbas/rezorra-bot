@@ -140,11 +140,11 @@ class TestNormalizer:
 # ---------- Handler: taps ----------
 
 class TestTapProcessing:
-    def test_tap_routes_to_prices(self):
+    def test_tap_routes_to_content(self):
         wa = make_wa()
-        run(dispatch(parse_webhook(list_reply_payload("92", "price", "Prices"))[0], wa))
+        run(dispatch(parse_webhook(list_reply_payload("92", "delivery", "Delivery & COD"))[0], wa))
         kinds = [m["kind"] for m in wa.sent]
-        assert kinds == ["buttons"]             # prices + Main Menu button
+        assert kinds == ["buttons"]             # delivery answer + Main Menu button
         assert "main_menu" in [b.id for b in wa.sent[0]["buttons"]]
 
     def test_button_tap_returns_to_list(self):

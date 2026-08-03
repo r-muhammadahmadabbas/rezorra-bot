@@ -87,6 +87,28 @@ class SearchResultsState(State):
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
+def page_cards_payload(products: list, has_more: bool) -> dict:
+    """Interactive 'cards' payload: one image card per product + nav buttons.
+
+    Used by ProductDiscoveryState (first page), SearchResultsState (Show More)
+    and MainMenuState (resume) so every product page looks identical.
+    """
+    cards = []
+    for p in products:
+        sizes = ", ".join(p.sizes) if p.sizes else "N/A"
+        url = p.url or f"https://rezorra.com/search?q={p.name.replace(' ', '+')}"
+        cards.append({
+            "image_url": p.image_url or "",
+            "caption": f"*{p.name}*\n💰 Rs. {int(p.price)}\n📏 Sizes: {sizes}",
+            "link": url,
+        })
+    buttons = ([{"id": "show_more", "title": "Show More 👇"},
+                {"id": "main_menu", "title": "Main Menu"}]
+               if has_more else
+               [{"id": "main_menu", "title": "Main Menu"}])
+    return {"type": "cards", "cards": cards, "buttons": buttons}
+
+
 def _next_page(context) -> Transition:
     """Fetch and display the next batch of results for the stored query.
 
@@ -117,11 +139,8 @@ def _next_page(context) -> Transition:
 
     has_more    = bool(data.search_products(query, offset=offset + len(results), limit=1))
     next_offset = offset + len(results)
-    start_num   = offset + 1
 
-    reply   = _format_page(results, query, start_num)
-    buttons = [_BTN_SHOW_MORE, _BTN_MAIN_MENU] if has_more else [_BTN_MAIN_MENU]
-
+    reply = _format_page(results, query, offset + 1)
     if not has_more:
         reply += "\n\n✅ That's all the products matching your search."
 
@@ -129,11 +148,7 @@ def _next_page(context) -> Transition:
         SearchResultsState(),
         reply,
         {"unrecognized_count": 0, "search_offset": next_offset},
-        metadata={"interactive": {
-            "type":    "buttons",
-            "body":    reply[:1000],   # WhatsApp body cap: 1024 chars
-            "buttons": buttons,
-        }},
+        metadata={"interactive": page_cards_payload(results, has_more)},
     )
 
 
