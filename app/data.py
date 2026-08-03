@@ -403,6 +403,49 @@ def match_faq_exact(message: str) -> Faq | None:
     return None
 
 
+def search_products(query: str, offset: int = 0, limit: int = 3) -> list[Product]:
+    """Search the catalog for products matching a free-text query.
+
+    ── DEV 4 (Hasnat) note ─────────────────────────────────────────────────────
+    This is a temporary keyword-based mock so that the Product Discovery Flow
+    can be developed and tested independently of Dev 2's semantic search work.
+
+    When Dev 2 delivers the real cosine-similarity / pgvector implementation,
+    replace the body of this function with a call to the DB service.  The
+    signature (query, offset, limit) → list[Product] must stay the same so
+    the ProductDiscoveryState doesn't need to change at all.
+    ────────────────────────────────────────────────────────────────────────────
+
+    Args:
+        query:  Customer's free-text description, e.g. "blue lawn suit".
+        offset: How many top results to skip (used by "Show More" pagination).
+        limit:  How many results to return in this batch (default 3).
+
+    Returns:
+        A list of up to `limit` Product objects, or an empty list if nothing
+        matches.
+    """
+    if not query or not ACTIVE.products:
+        return []
+
+    normalized = _normalize_query(query)
+    tokens = set(normalized.split())
+
+    scored: list[tuple[float, Product]] = []
+    for product in ACTIVE.products:
+        product_text = _normalize_query(f"{product.name} {product.description}")
+        # Score = number of query tokens that appear in the product text
+        score = sum(1 for t in tokens if t and t in product_text)
+        if score > 0:
+            scored.append((score, product))
+
+    # Sort by score descending; stable sort keeps catalog order for ties
+    scored.sort(key=lambda x: x[0], reverse=True)
+    page = [p for _, p in scored]
+
+    return page[offset: offset + limit]
+
+
 def is_escalation(message: str) -> bool:
     text = message.lower()
     return any(kw and kw in text for kw in ACTIVE.escalation_keywords)

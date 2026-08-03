@@ -47,7 +47,15 @@ def _route_intent(intent: str) -> Transition:
     if intent == "delivery":
         return Transition(None, data.delivery_answer() + "\n\nType MENU for the options.", dict(RESET))
     if intent == "recommendation":
-        return Transition(None, data.format_recommendation(), dict(RESET))
+        from app.conversation.states.product_discovery import ProductDiscoveryState
+        return Transition(
+            ProductDiscoveryState(),
+            "Tell me what you're looking for! 🛍️\n\n"
+            "Describe it in your own words — for example:\n"
+            "\"blue lawn suit\", \"silk shirt\", \"cotton trouser\"\n\n"
+            "Type MENU to go back.",
+            dict(RESET),
+        )
     if intent == "faq":
         from app.conversation.states.faq import FAQState
         return Transition(FAQState(),
