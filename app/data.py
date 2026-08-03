@@ -39,6 +39,7 @@ class Product:
     stock: int
     description: str = ""
     url: str = ""          # product page on the Rezorra website
+    image_url: str = ""    # direct link to the product photo (for WhatsApp Image Cards)
 
 
 @dataclass
@@ -128,7 +129,7 @@ SEED = Catalog(
             ["location", "shop", "store", "outlet", "office", "address", "shop kahan"]),
     ],
     menu=[
-        # Week 2: catalog replaced with semantic search (Lead's instruction)
+        # Week 2: catalog replaced with semantic search
         MenuItem("1", "Search for Clothes", "recommendation"),
         MenuItem("2", "Delivery & COD",     "delivery"),
         MenuItem("3", "Place an order",     "order"),

@@ -145,14 +145,15 @@ def _format_page(products: list, query: str, start_num: int = 1) -> str:
     to that product on the real website'. Once Dev 1 adds send_image() to
     the Sender interface, replace each product block below with:
 
+        sizes_text = ", ".join(product.sizes) if product.sizes else "N/A"
         await sender.send_image_card(
             user_id,
-            image_url = product.url + '/image.jpg',
-            caption   = f'*{product.name}*  Rs. {int(product.price)}',
+            image_url = product.image_url,
+            caption   = f'*{product.name}*\n💰 Rs. {int(product.price)}\n📏 Sizes: {sizes_text}',
             link      = product.url,
         )
 
-    The product.url field is already populated from the DB / SEED.
+    The product.url and image_url fields are populated from the DB.
     Until then, this plain-text version keeps the end-to-end flow working.
     ─────────────────────────────────────────────────────────────────────────
     """
@@ -160,9 +161,11 @@ def _format_page(products: list, query: str, start_num: int = 1) -> str:
     for i, product in enumerate(products, start=start_num):
         url = (product.url
                or f"https://rezorra.com/search?q={product.name.replace(' ', '+')}")
+        sizes = ", ".join(product.sizes) if product.sizes else "N/A"
         lines.append(
             f"*{i}. {product.name}*\n"
             f"   💰 Rs. {int(product.price)}\n"
+            f"   📏 Sizes: {sizes}\n"
             f"   🔗 {url}\n"
         )
     return "\n".join(lines)
