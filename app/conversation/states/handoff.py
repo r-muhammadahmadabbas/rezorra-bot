@@ -11,27 +11,25 @@ from app import data
 from app.conversation.state import State
 from app.conversation.transition import Transition
 
-RESUME = {"menu", "main menu", "resume", "bot", "start", "back", "0",
+RESUME = {"menu", "main menu", "main_menu", "resume", "bot", "start", "back", "0",
           "hi", "hello", "salam", "asalam o alaikum"}
 
 
 class HandoffState(State):
     def handle(self, context, message: str) -> Transition:
         text = str(message).strip().lower()
-        from app.conversation.states.main_menu import MainMenuState, _route_intent
+        from app.conversation.states.main_menu import MainMenuState, menu_transition, route_menu_text
 
-        # A greeting / "menu" brings the bot back and shows the menu.
+        # A greeting / "menu" brings the bot back and shows the native menu.
         if text in RESUME:
-            return Transition(MainMenuState(), data.format_main_menu("Bot re-enabled."),
-                              {"unrecognized_count": 0})
+            return menu_transition(header="Bot re-enabled.", next_state=MainMenuState())
 
-        # A menu number brings the bot back AND acts on that choice.
-        item = data.menu_item_for(text)
-        if item:
-            transition = _route_intent(item.intent)
-            if transition.next_state is None:      # a "stay in menu" answer
-                transition.next_state = MainMenuState()
-            return transition
+        # A menu tap/number brings the bot back AND acts on that choice.
+        routed = route_menu_text(text)
+        if routed:
+            if routed.next_state is None:      # a "stay in menu" answer
+                routed.next_state = MainMenuState()
+            return routed
 
         # Free text: try FAQ first (user might have a quick question while waiting).
         faq = data.match_faq(text)
@@ -43,5 +41,10 @@ class HandoffState(State):
         return Transition(
             None,
             "You're connected to our team - someone will reply here shortly. "
-            "(Type MENU to talk to the bot again.)",
+            "(Use the Main Menu button to talk to the bot again.)",
+            metadata={"interactive": {
+                "type": "buttons",
+                "body": "You're connected to our team - someone will reply here shortly.",
+                "buttons": [{"id": "main_menu", "title": "Main Menu"}],
+            }},
         )

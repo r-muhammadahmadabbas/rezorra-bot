@@ -4,7 +4,8 @@ Flow for one message:
     1. Load this user's Context (Dev 3 session memory).
     2. Global escalation: an agent/human request from ANY state -> handoff.
     3. Run the state machine for one turn (Dev 3 engine + states, using Dev 2/4 data).
-    4. Send the reply back through Dev 1's sender (mock console or real Cloud API).
+    4. Send the reply back through Dev 1's sender - as a native interactive
+       message (list/buttons) when the transition asks for one, otherwise text.
 
 Registering this handler is all it takes to wire the whole bot together.
 """
@@ -14,13 +15,44 @@ from app import data
 from app.conversation.engine import StateMachineEngine
 from app.conversation import session_store
 from app.conversation.states.handoff import HandoffState
+from app.conversation.transition import Transition
 from app.router import on_message_received
 from app.schemas import IncomingMessage
-from app.senders.base import Sender
+from app.senders.base import Button, Row, Sender
 
 log = logging.getLogger("rezorra.bot")
 
 HANDOFF_REPLY = "Connecting you to a team member - they will reply here shortly."
+
+
+def _interactive_payload(transition: Transition) -> dict | None:
+    """Read the optional interactive payload the state machine attached."""
+    return transition.metadata.get("interactive") if transition.metadata else None
+
+
+async def _send_reply(wa: Sender, user_id: str, transition: Transition) -> None:
+    """Send a transition's reply: native interactive message if requested,
+    otherwise plain text."""
+    payload = _interactive_payload(transition)
+    if not payload:
+        await wa.send_text(user_id, transition.reply_text)
+        return
+
+    if payload.get("type") == "list":
+        rows = [Row(r["id"], r["title"], r.get("description", "")) for r in payload["rows"]]
+        await wa.send_list(
+            user_id,
+            body=payload.get("body", ""),
+            rows=rows,
+            button_label=payload.get("button_label", "Choose"),
+            header=payload.get("header", ""),
+        )
+    elif payload.get("type") == "buttons":
+        buttons = [Button(b["id"], b["title"]) for b in payload["buttons"]]
+        await wa.send_buttons(user_id, body=payload.get("body", ""), buttons=buttons)
+    else:
+        # Unknown interactive type - never lose the user's reply.
+        await wa.send_text(user_id, transition.reply_text)
 
 
 @on_message_received
@@ -32,9 +64,25 @@ async def handle(msg: IncomingMessage, wa: Sender) -> None:
         return
 
     text = msg.value
+
+    # A tap always carries an id, but be defensive: an empty value would feed
+    # garbage into the state machine (and the stuck counter). Ask for a menu
+    # tap instead.
+    if not text.strip():
+        await wa.send_text(msg.user_id,
+                           "Please use the menu buttons below to continue, or type a message.")
+        return
+
     ctx = session_store.get_or_create(msg.user_id)
     if msg.profile_name and not ctx.customer_name:
         ctx.customer_name = msg.profile_name
+
+    # Interactive taps are logged differently so debugging/demoing the flow
+    # shows what the user actually tapped ("price" vs its visible label "Prices").
+    if msg.is_interactive:
+        log.info("TAP user=%s id=%r title=%r", msg.user_id, text, msg.reply_title)
+    else:
+        log.info("TXT user=%s text=%r", msg.user_id, text)
 
     # Explicit request for a human wins from any state - unless the text also
     # contains an exact FAQ keyword (e.g. "return policy" has "return" which is
@@ -50,8 +98,8 @@ async def handle(msg: IncomingMessage, wa: Sender) -> None:
         return
 
     before = ctx.current_state.name
-    reply = StateMachineEngine(ctx).process_message(text)
+    transition = StateMachineEngine(ctx).process_message(text)
     after = ctx.current_state.name
     log.info("user=%s state %s -> %s", msg.user_id, before, after)
 
-    await wa.send_text(msg.user_id, reply)
+    await _send_reply(wa, msg.user_id, transition)
