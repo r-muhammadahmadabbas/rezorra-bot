@@ -9,6 +9,7 @@ from app.senders.base import (
     Row,
     Sender,
     validate_buttons,
+    validate_image_card,
     validate_rows,
     validate_text,
 )
@@ -53,3 +54,20 @@ class MockSender(Sender):
         )
         head = f"{header}\n" if header else ""
         print(f"\n[OUT -> {user_id}] {head}{body}\n   ({button_label})\n{rendered}\n")
+
+    async def send_image_card(
+        self,
+        user_id: str,
+        image_url: str,
+        caption: str,
+        link: str = "",
+    ) -> None:
+        validate_image_card(image_url, caption)
+        self.sent.append({
+            "to": user_id, "kind": "image",
+            "image_url": image_url, "caption": caption, "link": link,
+        })
+        printed = f"\n[IMG -> {user_id}] {image_url}\n{caption}"
+        if link:
+            printed += f"\n   🔗 {link}"
+        print(printed + "\n")

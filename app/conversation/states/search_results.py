@@ -1,144 +1,151 @@
-"""Display and paginate Dev 2's ranked product-search results."""
+"""Paginated product search results with native navigation and image cards.
+
+Dev 3 owns navigation, Dev 4 owns product-flow formatting, and Dev 2 provides
+the ranked ``data.search_products(query, offset, limit)`` contract.
+"""
 from __future__ import annotations
 
 from app import data
 from app.conversation.state import State
 from app.conversation.transition import Transition
-from app.product_search import ProductMatch, SearchPage
+from app.conversation.states.main_menu import (
+    MainMenuState,
+    content_transition,
+    menu_transition,
+)
 
+PAGE_SIZE = 3
 
-RESULTS_PAGE_SIZE = 3
-
-MAIN_MENU_COMMANDS = {
-    "menu", "main menu", "main_menu", "start", "hi", "hello",
+MAIN_MENU_COMMANDS = {"menu", "main menu", "main_menu", "0"}
+SHOW_MORE_TRIGGERS = {
+    "show more", "show_more", "more", "next", "aur", "aur dikhao", "aur batao",
 }
-BACK_COMMANDS = {"back", "nav_back"}
-SHOW_MORE_COMMANDS = {"show more", "show_more"}
+BACK_TRIGGERS = {
+    "back", "wapas", "try again", "new search", "search again", "dobara",
+}
 
-
-def _product_payload(match: ProductMatch) -> dict:
-    product = match.product
-    return {
-        "id": product.id or "",
-        "name": product.name,
-        "price": product.price,
-        "image_url": product.image_url,
-        "product_url": product.product_url,
-        "score": round(match.score, 4),
-    }
-
-
-def _format_results(page: SearchPage) -> str:
-    lines = ["Here are the closest matches:"]
-    for number, match in enumerate(page.results, 1):
-        product = match.product
-        lines.append(f"\n{number}. *{product.name[:80]}*")
-        lines.append(f"Rs. {int(product.price):,}")
-        if product.product_url:
-            # Keep the interactive body below WhatsApp's 1,024-character cap.
-            lines.append(product.product_url[:200])
-    return "\n".join(lines)
-
-
-def _navigation_buttons(page: SearchPage) -> list[dict]:
-    buttons = []
-    if page.has_more:
-        buttons.append({"id": "show_more", "title": "Show More"})
-    buttons.extend([
-        {"id": "back", "title": "Back"},
-        {"id": "main_menu", "title": "Main Menu"},
-    ])
-    return buttons
-
-
-def _clear_search(context) -> None:
-    for key in ("search_query", "search_results", "search_next_offset", "search_total_matches"):
-        context.session_data.pop(key, None)
-
-
-def search_results_transition(context, page: SearchPage) -> Transition:
-    """Persist one result page and render it with tappable navigation."""
-    context.session_data["search_query"] = page.query
-    context.session_data["search_results"] = page.results
-    context.session_data["search_next_offset"] = page.next_offset
-    context.session_data["search_total_matches"] = page.total_matches
-
-    reply = _format_results(page)
-    if not page.has_more:
-        reply += "\n\nNo more close matches are available."
-
-    return Transition(
-        next_state=SearchResultsState(),
-        reply_text=reply,
-        context_updates={"unrecognized_count": 0},
-        metadata={
-            "products": [_product_payload(match) for match in page.results],
-            "interactive": {
-                "type": "buttons",
-                "body": reply,
-                "buttons": _navigation_buttons(page),
-            },
-        },
-    )
+_BTN_MAIN_MENU = {"id": "main_menu", "title": "Main Menu"}
+_BTN_SHOW_MORE = {"id": "show_more", "title": "Show More 👇"}
+_BTN_BACK = {"id": "back", "title": "Search Again"}
 
 
 class SearchResultsState(State):
-    """Continue, restart or leave the active product search."""
+    """Handle pagination after ProductDiscoveryState displays page one."""
 
-    def handle(self, context, message):
-        command = str(message).strip().lower()
+    def handle(self, context, message: str) -> Transition:
+        text = str(message).strip()
+        text_lower = text.lower()
 
-        if command in MAIN_MENU_COMMANDS:
-            from app.conversation.states.main_menu import MainMenuState, menu_transition
-            _clear_search(context)
-            return menu_transition(next_state=MainMenuState())
+        if text_lower in MAIN_MENU_COMMANDS:
+            return menu_transition(next_state=MainMenuState(), context=context)
 
-        if command in BACK_COMMANDS:
-            from app.conversation.states.main_menu import content_transition
-            from app.conversation.states.search_query import SearchQueryState
-            _clear_search(context)
+        if text_lower in BACK_TRIGGERS:
+            from app.conversation.states.product_discovery import ProductDiscoveryState
             return content_transition(
-                "Tell me what you want to search for.",
-                next_state=SearchQueryState(),
+                "Tell me what you're looking for! 🛍️\n\n"
+                "Describe it in your own words — for example:\n"
+                "\"blue lawn suit\", \"silk shirt\", \"cotton kurti\", \"eid dress\"",
+                next_state=ProductDiscoveryState(),
+                buttons=[_BTN_MAIN_MENU],
             )
 
-        if command in SHOW_MORE_COMMANDS:
-            query = context.session_data.get("search_query", "")
-            next_offset = context.session_data.get("search_next_offset")
-            if not query or next_offset is None:
-                from app.conversation.states.main_menu import content_transition
-                return content_transition(
-                    "There are no more close matches. You can search again or return to the menu.",
-                    next_state=SearchResultsState(),
-                    buttons=[
-                        {"id": "back", "title": "Back"},
-                        {"id": "main_menu", "title": "Main Menu"},
-                    ],
-                )
+        if text_lower in SHOW_MORE_TRIGGERS:
+            return _next_page(context)
 
-            page = data.search_products(
-                query, offset=int(next_offset), limit=RESULTS_PAGE_SIZE
-            )
-            if not page.results:
-                context.session_data["search_next_offset"] = None
-                from app.conversation.states.main_menu import content_transition
-                return content_transition(
-                    "There are no more close matches. Try a new search or return to the menu.",
-                    next_state=SearchResultsState(),
-                    buttons=[
-                        {"id": "back", "title": "Back"},
-                        {"id": "main_menu", "title": "Main Menu"},
-                    ],
-                )
-            return search_results_transition(context, page)
-
-        from app.conversation.states.main_menu import content_transition
-        return content_transition(
-            "Use Show More for the next matches, Back for a new search, or Main Menu.",
-            next_state=SearchResultsState(),
-            buttons=[
-                {"id": "show_more", "title": "Show More"},
-                {"id": "back", "title": "Back"},
-                {"id": "main_menu", "title": "Main Menu"},
-            ],
+        query = context.session_data.get("search_query", "")
+        offset = context.session_data.get("search_offset", 0)
+        has_more = bool(
+            data.search_products(query, offset=offset, limit=1)
+        ) if query else False
+        buttons = (
+            [_BTN_SHOW_MORE, _BTN_MAIN_MENU]
+            if has_more else [_BTN_BACK, _BTN_MAIN_MENU]
         )
+        return Transition(
+            None,
+            "Use the buttons below, or type a new product name to start a fresh search.",
+            {"unrecognized_count": context.unrecognized_count + 1},
+            metadata={"interactive": {
+                "type": "buttons",
+                "body": "What would you like to do?",
+                "buttons": buttons,
+            }},
+        )
+
+
+def page_cards_payload(products: list, has_more: bool) -> dict:
+    """Build one image card per product plus navigation buttons."""
+    cards = []
+    for product in products:
+        sizes = ", ".join(product.sizes) if product.sizes else "N/A"
+        url = product.url or (
+            f"https://rezorra.com/search?q={product.name.replace(' ', '+')}"
+        )
+        cards.append({
+            "image_url": product.image_url or "",
+            "caption": (
+                f"*{product.name}*\n"
+                f"💰 Rs. {int(product.price)}\n"
+                f"📏 Sizes: {sizes}"
+            ),
+            "link": url,
+        })
+    buttons = (
+        [_BTN_SHOW_MORE, _BTN_MAIN_MENU]
+        if has_more else [_BTN_MAIN_MENU]
+    )
+    return {"type": "cards", "cards": cards, "buttons": buttons}
+
+
+def _next_page(context) -> Transition:
+    """Fetch the next ranked page using the stored query and live catalog."""
+    query = context.session_data.get("search_query")
+    offset = context.session_data.get("search_offset", 0)
+
+    if not query:
+        from app.conversation.states.product_discovery import ProductDiscoveryState
+        return content_transition(
+            "Your search has expired. Tell me what you're looking for! 🛍️",
+            next_state=ProductDiscoveryState(),
+            buttons=[_BTN_MAIN_MENU],
+        )
+
+    results = data.search_products(query, offset=offset, limit=PAGE_SIZE)
+    if not results:
+        return content_transition(
+            "✅ You've seen all matching products!\n\n"
+            "Type a new product name to search again, or tap Main Menu.",
+            buttons=[_BTN_MAIN_MENU],
+        )
+
+    has_more = bool(
+        data.search_products(query, offset=offset + len(results), limit=1)
+    )
+    next_offset = offset + len(results)
+    reply = _format_page(results, query, offset + 1)
+    if not has_more:
+        reply += "\n\n✅ That's all the products matching your search."
+
+    return Transition(
+        SearchResultsState(),
+        reply,
+        {"unrecognized_count": 0, "search_offset": next_offset},
+        metadata={"interactive": page_cards_payload(results, has_more)},
+    )
+
+
+def _format_page(products: list, query: str, start_num: int = 1) -> str:
+    """Format a text fallback for clients that cannot render image cards."""
+    lines = [f"Results for *\"{query}\"*:\n"]
+    for index, product in enumerate(products, start=start_num):
+        url = product.url or (
+            f"https://rezorra.com/search?q={product.name.replace(' ', '+')}"
+        )
+        sizes = ", ".join(product.sizes) if product.sizes else "N/A"
+        lines.append(
+            f"*{index}. {product.name}*\n"
+            f"   💰 Rs. {int(product.price)}\n"
+            f"   📏 Sizes: {sizes}\n"
+            f"   🔗 {url}\n"
+        )
+    return "\n".join(lines)

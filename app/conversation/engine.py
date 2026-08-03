@@ -23,6 +23,13 @@ class StateMachineEngine:
             self.context.current_state = transition.next_state
 
         for key, value in transition.context_updates.items():
-            setattr(self.context, key, value)
+            # Dataclass fields (for example ``unrecognized_count``) belong on
+            # Context itself. Journey-specific values are session memory: the
+            # product flow publishes ``search_query`` and ``search_offset``
+            # here, and navigation reads them back from ``session_data``.
+            if key in self.context.__dataclass_fields__:
+                setattr(self.context, key, value)
+            else:
+                self.context.session_data[key] = value
 
         return transition

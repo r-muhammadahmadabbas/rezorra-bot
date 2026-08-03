@@ -38,14 +38,17 @@ class Product:
     sizes: list[str]
     stock: int
     description: str = ""
-    # Stable catalog identity and presentation/matching fields.  The defaults
-    # keep the offline seed and existing callers backwards compatible.
+    url: str = ""          # product page on the Rezorra website
+    image_url: str = ""    # direct link to the product photo (for WhatsApp Image Cards)
     id: str | None = None
-    image_url: str = ""
-    product_url: str = ""
     colors: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
     best_for: list[str] = field(default_factory=list)
+
+    @property
+    def product_url(self) -> str:
+        """Compatibility alias for the database column name."""
+        return self.url
 
 
 @dataclass
@@ -63,27 +66,22 @@ class MenuItem:
 
 
 # Canonical intents the state machine knows how to handle.
-INTENTS = {"price", "sizes", "stock", "delivery", "order", "recommendation", "faq", "agent"}
+INTENTS = {"recommendation", "delivery", "order", "faq", "agent"}
 
 
 def canonical_intent(raw: str) -> str | None:
     """Map any DB option_key / target_intent to one canonical intent."""
     t = (raw or "").lower()
-    if "recommend" in t:
+    # Product search is the primary feature — map all discovery-related words
+    if any(w in t for w in ("recommend", "search", "find", "browse", "product", "clothes", "shop")):
         return "recommendation"
-    if "price" in t:
-        return "price"
-    if "size" in t:
-        return "sizes"
-    if "stock" in t:
-        return "stock"
-    if "deliver" in t:
+    if "deliver" in t or "cod" in t or "shipping" in t:
         return "delivery"
     if "order" in t or "buy" in t or "purchase" in t:
         return "order"
-    if "faq" in t or "question" in t:
+    if "faq" in t or "question" in t or "help" in t:
         return "faq"
-    if "agent" in t or "human" in t or "support" in t:
+    if "agent" in t or "human" in t or "support" in t or "talk" in t:
         return "agent"
     return None
 
@@ -101,22 +99,34 @@ class Catalog:
 
 SEED = Catalog(
     products=[
-        Product("Floral Lawn Suit", 3850, ["S", "M", "L", "XL"], 45,
-                "Premium 3-piece printed lawn suit with chiffon dupatta.",
-                id="seed-floral-lawn-suit", tags=["lawn", "printed", "3-piece"],
-                best_for=["summer", "eid", "everyday"]),
-        Product("Embroidered Kurti", 2490, ["S", "M", "L"], 20,
-                "Elegant 1-piece cotton kurti with delicate embroidery.",
-                id="seed-embroidered-kurti", tags=["embroidered", "cotton", "kurti"],
-                best_for=["eid", "casual", "office"]),
-        Product("Classic Cotton Trouser", 1450, ["S", "M", "L", "XL"], 60,
-                "Slim-fit comfortable cotton trouser.",
-                id="seed-classic-cotton-trouser", tags=["cotton", "trouser", "pants"],
-                best_for=["everyday", "office"]),
-        Product("Silk Party Shirt", 4800, ["M", "L"], 5,
-                "Luxurious pure silk printed shirt with hand-crafted embellishments.",
-                id="seed-silk-party-shirt", tags=["silk", "printed", "party"],
-                best_for=["party", "formal", "wedding"]),
+        Product(
+            "Floral Lawn Suit", 3850, ["S", "M", "L", "XL"], 45,
+            "Premium 3-piece printed lawn suit with chiffon dupatta.",
+            url="https://rezorra.com/products/floral-lawn-suit",
+            id="seed-floral-lawn-suit", tags=["lawn", "printed", "3-piece"],
+            best_for=["summer", "eid", "everyday"],
+        ),
+        Product(
+            "Embroidered Kurti", 2490, ["S", "M", "L"], 20,
+            "Elegant 1-piece cotton kurti with delicate embroidery.",
+            url="https://rezorra.com/products/embroidered-kurti",
+            id="seed-embroidered-kurti", tags=["embroidered", "cotton", "kurti"],
+            best_for=["eid", "casual", "office"],
+        ),
+        Product(
+            "Classic Cotton Trouser", 1450, ["S", "M", "L", "XL"], 60,
+            "Slim-fit comfortable cotton trouser.",
+            url="https://rezorra.com/products/classic-cotton-trouser",
+            id="seed-classic-cotton-trouser", tags=["cotton", "trouser", "pants"],
+            best_for=["everyday", "office"],
+        ),
+        Product(
+            "Silk Party Shirt", 4800, ["M", "L"], 5,
+            "Luxurious pure silk printed shirt with hand-crafted embellishments.",
+            url="https://rezorra.com/products/silk-party-shirt",
+            id="seed-silk-party-shirt", tags=["silk", "printed", "party"],
+            best_for=["party", "formal", "wedding"],
+        ),
     ],
     faqs=[
         Faq("What are your delivery charges?",
@@ -136,14 +146,12 @@ SEED = Catalog(
             ["location", "shop", "store", "outlet", "office", "address", "shop kahan"]),
     ],
     menu=[
-        MenuItem("1", "Prices", "price"),
-        MenuItem("2", "Sizes & fit", "sizes"),
-        MenuItem("3", "Stock availability", "stock"),
-        MenuItem("4", "Delivery & COD", "delivery"),
-        MenuItem("5", "Find products", "recommendation"),
-        MenuItem("6", "Place an order", "order"),
-        MenuItem("7", "Ask a question (FAQ)", "faq"),
-        MenuItem("8", "Talk to a human agent", "agent"),
+        # Week 2: catalog replaced with semantic search
+        MenuItem("1", "Search for Clothes", "recommendation"),
+        MenuItem("2", "Delivery & COD",     "delivery"),
+        MenuItem("3", "Place an order",     "order"),
+        MenuItem("4", "Ask a question",     "faq"),
+        MenuItem("5", "Talk to a human",    "agent"),
     ],
     escalation_keywords=[
         "agent", "human", "representative", "operator",
@@ -170,13 +178,15 @@ def set_active(catalog: Catalog) -> None:
 
 
 # Preferred display order; anything unknown is appended after these.
-MENU_ORDER = ["price", "sizes", "stock", "delivery", "recommendation", "order", "faq", "agent"]
+MENU_ORDER = ["recommendation", "delivery", "order", "faq", "agent"]
 
 # Default labels used when the DB doesn't supply one (e.g. the injected FAQ option).
 DEFAULT_LABELS = {
-    "price": "Prices", "sizes": "Sizes & fit", "stock": "Stock availability",
-    "delivery": "Delivery & COD", "recommendation": "Find products",
-    "order": "Place an order", "faq": "Ask a question (FAQ)", "agent": "Talk to a human agent",
+    "recommendation": "Search for Clothes",
+    "delivery": "Delivery & COD",
+    "order": "Place an order",
+    "faq": "Ask a question",
+    "agent": "Talk to a human",
 }
 
 
@@ -431,6 +441,29 @@ def match_faq_exact(message: str) -> Faq | None:
     return None
 
 
+def search_products(query: str, offset: int = 0, limit: int = 3) -> list[Product]:
+    """Return a page of Dev 2's ranked semantic/fuzzy product matches.
+
+    The list-returning interface is the shared Dev2/Dev4 contract.  Ranking,
+    Roman-Urdu normalization, cosine similarity and thresholding live in
+    ``app.product_search``; this facade unwraps ``ProductMatch`` objects for
+    the conversation flow.  A one-item page is allowed internally so callers
+    can cheaply determine whether a Show More page exists.
+    """
+    if not query or not ACTIVE.products or limit <= 0 or offset < 0:
+        return []
+    from app.product_search import search_products as ranked_search
+
+    ranked_page = ranked_search(
+        query,
+        offset=offset,
+        # The ranked API enforces user-facing page sizes of 3-5. Dev4 uses
+        # limit=1 only as a look-ahead probe, so fetch 3 and unwrap one.
+        limit=max(3, min(5, limit)),
+    )
+    return [match.product for match in ranked_page.results[:limit]]
+
+
 def is_escalation(message: str) -> bool:
     text = message.lower()
     return any(kw and kw in text for kw in ACTIVE.escalation_keywords)
@@ -466,16 +499,6 @@ def delivery_answer() -> str:
     parts = [f.answer for f in ACTIVE.faqs
              if any(w in (f.question + " " + " ".join(f.keywords)).lower() for w in wanted)]
     return "\n".join(parts) if parts else "Please ask us about delivery and we'll help."
-
-
-def search_products(message: str, *, offset: int = 0, limit: int = 5):
-    """Search the active catalog through Dev 2's ranked product-search layer.
-
-    Kept in this repository facade because conversation states already consume
-    synchronous catalog operations from ``app.data``.
-    """
-    from app.product_search import search_products as ranked_search
-    return ranked_search(message, offset=offset, limit=limit)
 
 
 # --- Formatting helpers ---

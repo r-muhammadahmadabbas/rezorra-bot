@@ -48,13 +48,86 @@ def menu_list_payload(header: str = "", body: str = "") -> dict:
     }
 
 
-def menu_transition(header: str = "", next_state: State | None = None) -> Transition:
-    """A transition whose reply is a native list menu."""
+def _resume_hint(context) -> str:
+    """"Type RESUME..." hint line, shown only when a previous search exists."""
+    if context is not None and context.session_data.get("search_query"):
+        return "Type RESUME to return to your last search."
+    return ""
+
+
+def menu_transition(header: str = "", next_state: State | None = None, context=None) -> Transition:
+    """A transition whose reply is a native list menu.
+
+    When `context` is supplied and a previous search is on record
+    (context.session_data["search_query"]), a RESUME hint is appended to
+    both the text fallback and the native list body.
+    """
+    resume_hint = _resume_hint(context)
+    reply_text = data.format_main_menu(header)  # text fallback for tests/mock
+    payload = menu_list_payload(header)
+    if resume_hint:
+        reply_text = f"{reply_text}\n\n{resume_hint}"
+        payload = {**payload, "body": f"{payload['body']}\n\n{resume_hint}"}
     return Transition(
         next_state=next_state,
-        reply_text=data.format_main_menu(header),  # text fallback for tests/mock
+        reply_text=reply_text,
         context_updates=dict(RESET),
-        metadata={"interactive": menu_list_payload(header)},
+        metadata={"interactive": payload},
+    )
+
+
+# --- RESUME command (shared by MainMenuState and HandoffState) ---
+
+RESUME_REPLY = "Returning to your last search..."
+NO_PREVIOUS_SEARCH_REPLY = "You don't have a previous search. Please search for a product first."
+
+
+def resume_transition(context) -> Transition:
+    """Handle the 'resume' command.
+
+    Re-runs the stored query from offset 0 so the customer sees fresh results
+    (price/stock may have changed since their last session). If no query is
+    stored, stays in the current state and explains why.
+
+    Lead: 'if you keep [search data], give a back to your last search option
+    so it's actually reachable.'
+    """
+    query = context.session_data.get("search_query")
+    if not query:
+        return Transition(
+            None,
+            NO_PREVIOUS_SEARCH_REPLY,
+            {"unrecognized_count": 0},
+        )
+
+    # Re-fetch live: price/stock must be fresh
+    from app import data as _data
+    results = _data.search_products(query, offset=0, limit=3)
+    if not results:
+        return Transition(
+            None,
+            f"Your previous search for \"*{query}*\" has no matching products now. "
+            "Please try a new search.",
+            {"unrecognized_count": 0,
+             "search_query": None, "search_offset": 0},
+        )
+
+    has_more = bool(_data.search_products(query, offset=len(results), limit=1))
+    from app.conversation.states.search_results import (
+        SearchResultsState,
+        page_cards_payload,
+        _format_page,
+    )
+    reply = _format_page(results, query, start_num=1)
+    if not has_more:
+        reply += "\n\n\u2705 That's all the products matching your search."
+
+    return Transition(
+        SearchResultsState(),
+        reply,
+        {"unrecognized_count": 0,
+         "search_query": query, "search_offset": len(results)},
+        metadata={"interactive": page_cards_payload(results, has_more)},
     )
 
 
@@ -95,10 +168,14 @@ class MainMenuState(State):
     def handle(self, context, message: str) -> Transition:
         text = str(message).strip().lower()
 
+        # RESUME: jump back into an in-progress product search, if any.
+        if text == "resume":
+            return resume_transition(context)
+
         # Empty/whitespace or a greeting: just (re)show the menu, don't count it
         # against the stuck-handoff threshold.
         if not text or text in RESHOW:
-            return menu_transition()
+            return menu_transition(context=context)
 
         # Native list tap or typed number -> route by the option's intent.
         routed = route_menu_text(text)
@@ -114,20 +191,17 @@ class MainMenuState(State):
 
 
 def _route_intent(intent: str) -> Transition:
-    if intent == "price":
-        return content_transition(data.format_prices())
-    if intent == "sizes":
-        return content_transition(data.format_sizes())
-    if intent == "stock":
-        return content_transition(data.format_stock())
+    # Week 2: price/sizes/stock text-dumps removed per Lead instruction.
+    # All product discovery now flows through ProductDiscoveryState.
     if intent == "delivery":
         return content_transition(data.delivery_answer())
     if intent == "recommendation":
-        from app.conversation.states.search_query import SearchQueryState
+        from app.conversation.states.product_discovery import ProductDiscoveryState
         return content_transition(
-            "Tell me what you want. You can describe the product, colour, style, "
-            "occasion or size in your own words.",
-            next_state=SearchQueryState(),
+            "Tell me what you're looking for! 🛍️\n\n"
+            "Describe it in your own words — for example:\n"
+            "\"blue lawn suit\", \"silk shirt\", \"cotton kurti\", \"eid dress\"",
+            next_state=ProductDiscoveryState(),
         )
     if intent == "faq":
         from app.conversation.states.faq import FAQState
@@ -163,9 +237,15 @@ def _stuck_or_retry(context, prefix: str) -> Transition:
             "team member - they'll reply here shortly.",
             dict(RESET),
         )
+    resume_hint = _resume_hint(context)
+    reply_text = f"{prefix}\n\n" + data.format_main_menu()
+    payload = menu_list_payload(body=f"{prefix} What would you like to do?")
+    if resume_hint:
+        reply_text = f"{reply_text}\n\n{resume_hint}"
+        payload = {**payload, "body": f"{payload['body']}\n\n{resume_hint}"}
     return Transition(
         None,
-        f"{prefix}\n\n" + data.format_main_menu(),
+        reply_text,
         {"unrecognized_count": count},
-        metadata={"interactive": menu_list_payload(body=f"{prefix} What would you like to do?")},
+        metadata={"interactive": payload},
     )

@@ -47,6 +47,16 @@ class Sender(ABC):
         """Send up to 3 reply buttons."""
 
     @abstractmethod
+    async def send_image_card(
+        self,
+        user_id: str,
+        image_url: str,
+        caption: str,
+        link: str = "",
+    ) -> None:
+        """Send a product photo with a caption and an optional product link."""
+
+    @abstractmethod
     async def send_list(
         self,
         user_id: str,
@@ -91,3 +101,11 @@ def validate_rows(rows: list[Row]) -> None:
             raise ValueError(f"row title {r.title!r} is over {MAX_ROW_TITLE} chars")
         if len(r.description) > MAX_ROW_DESCRIPTION:
             raise ValueError(f"row description for {r.id!r} is over {MAX_ROW_DESCRIPTION} chars")
+
+
+def validate_image_card(image_url: str, caption: str) -> None:
+    if not image_url or not image_url.strip():
+        raise ValueError("image_url cannot be empty")
+    if not image_url.startswith(("http://", "https://")):
+        raise ValueError(f"image_url must be http(s), got {image_url!r}")
+    validate_text(caption)
