@@ -11,37 +11,79 @@ from app import data
 from app.conversation.state import State
 from app.conversation.transition import Transition
 
-RESUME = {"menu", "main menu", "resume", "bot", "start", "back", "0",
-          "hi", "hello", "salam", "asalam o alaikum"}
+RESUME = {
+    "menu",
+    "main menu",
+    "main_menu",
+    "bot",
+    "start",
+    "back",
+    "0",
+    "hi",
+    "hello",
+    "salam",
+    "asalam o alaikum",
+}
+
+# NOTE: "resume" is intentionally NOT in RESUME.
+# It is handled separately and returns the user to the previous search.
 
 
 class HandoffState(State):
     def handle(self, context, message: str) -> Transition:
         text = str(message).strip().lower()
-        from app.conversation.states.main_menu import MainMenuState, _route_intent
 
-        # A greeting / "menu" brings the bot back and shows the menu.
+        from app.conversation.states.main_menu import (
+            MainMenuState,
+            menu_transition,
+            resume_transition,
+            route_menu_text,
+        )
+
+        # Resume previous search
+        if text == "resume":
+            return resume_transition(context)
+
+        # Return to bot + show menu
         if text in RESUME:
-            return Transition(MainMenuState(), data.format_main_menu("Bot re-enabled."),
-                              {"unrecognized_count": 0})
+            return menu_transition(
+                header="Bot re-enabled.",
+                next_state=MainMenuState(),
+                context=context,
+            )
 
-        # A menu number brings the bot back AND acts on that choice.
-        item = data.menu_item_for(text)
-        if item:
-            transition = _route_intent(item.intent)
-            if transition.next_state is None:      # a "stay in menu" answer
-                transition.next_state = MainMenuState()
-            return transition
+        # Menu selection
+        routed = route_menu_text(text)
+        if routed:
+            if routed.next_state is None:
+                routed.next_state = MainMenuState()
+            return routed
 
-        # Free text: try FAQ first (user might have a quick question while waiting).
+        # FAQ while waiting
         faq = data.match_faq(text)
         if faq:
-            return Transition(None, faq.answer + "\n\nYou're still connected to our team.",
-                              {"unrecognized_count": 0})
+            return Transition(
+                None,
+                faq.answer + "\n\nYou're still connected to our team.",
+                {"unrecognized_count": 0},
+            )
 
-        # No FAQ match: stay muted, a human would reply here.
+        # Stay muted
         return Transition(
             None,
             "You're connected to our team - someone will reply here shortly. "
-            "(Type MENU to talk to the bot again.)",
+            "(Use the Main Menu button to talk to the bot again.)",
+            {"unrecognized_count": 0},
+            metadata={
+                "interactive": {
+                    "type": "buttons",
+                    "body": "You're connected to our team - someone will reply here shortly.",
+                    "buttons": [
+                        {
+                            "id": "main_menu",
+                            "title": "Main Menu",
+                        }
+                    ],
+                }
+            },
         )
