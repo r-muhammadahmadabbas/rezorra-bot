@@ -38,6 +38,7 @@ class Product:
     sizes: list[str]
     stock: int
     description: str = ""
+    url: str = ""          # product page on the Rezorra website
 
 
 @dataclass
@@ -55,27 +56,22 @@ class MenuItem:
 
 
 # Canonical intents the state machine knows how to handle.
-INTENTS = {"price", "sizes", "stock", "delivery", "order", "recommendation", "faq", "agent"}
+INTENTS = {"recommendation", "delivery", "order", "faq", "agent"}
 
 
 def canonical_intent(raw: str) -> str | None:
     """Map any DB option_key / target_intent to one canonical intent."""
     t = (raw or "").lower()
-    if "recommend" in t:
+    # Product search is the primary feature — map all discovery-related words
+    if any(w in t for w in ("recommend", "search", "find", "browse", "product", "clothes", "shop")):
         return "recommendation"
-    if "price" in t:
-        return "price"
-    if "size" in t:
-        return "sizes"
-    if "stock" in t:
-        return "stock"
-    if "deliver" in t:
+    if "deliver" in t or "cod" in t or "shipping" in t:
         return "delivery"
     if "order" in t or "buy" in t or "purchase" in t:
         return "order"
-    if "faq" in t or "question" in t:
+    if "faq" in t or "question" in t or "help" in t:
         return "faq"
-    if "agent" in t or "human" in t or "support" in t:
+    if "agent" in t or "human" in t or "support" in t or "talk" in t:
         return "agent"
     return None
 
@@ -93,14 +89,26 @@ class Catalog:
 
 SEED = Catalog(
     products=[
-        Product("Floral Lawn Suit", 3850, ["S", "M", "L", "XL"], 45,
-                "Premium 3-piece printed lawn suit with chiffon dupatta."),
-        Product("Embroidered Kurti", 2490, ["S", "M", "L"], 20,
-                "Elegant 1-piece cotton kurti with delicate embroidery."),
-        Product("Classic Cotton Trouser", 1450, ["S", "M", "L", "XL"], 60,
-                "Slim-fit comfortable cotton trouser."),
-        Product("Silk Party Shirt", 4800, ["M", "L"], 5,
-                "Luxurious pure silk printed shirt with hand-crafted embellishments."),
+        Product(
+            "Floral Lawn Suit", 3850, ["S", "M", "L", "XL"], 45,
+            "Premium 3-piece printed lawn suit with chiffon dupatta.",
+            url="https://rezorra.com/products/floral-lawn-suit",
+        ),
+        Product(
+            "Embroidered Kurti", 2490, ["S", "M", "L"], 20,
+            "Elegant 1-piece cotton kurti with delicate embroidery.",
+            url="https://rezorra.com/products/embroidered-kurti",
+        ),
+        Product(
+            "Classic Cotton Trouser", 1450, ["S", "M", "L", "XL"], 60,
+            "Slim-fit comfortable cotton trouser.",
+            url="https://rezorra.com/products/classic-cotton-trouser",
+        ),
+        Product(
+            "Silk Party Shirt", 4800, ["M", "L"], 5,
+            "Luxurious pure silk printed shirt with hand-crafted embellishments.",
+            url="https://rezorra.com/products/silk-party-shirt",
+        ),
     ],
     faqs=[
         Faq("What are your delivery charges?",
@@ -120,13 +128,12 @@ SEED = Catalog(
             ["location", "shop", "store", "outlet", "office", "address", "shop kahan"]),
     ],
     menu=[
-        MenuItem("1", "Prices", "price"),
-        MenuItem("2", "Sizes & fit", "sizes"),
-        MenuItem("3", "Stock availability", "stock"),
-        MenuItem("4", "Delivery & COD", "delivery"),
-        MenuItem("5", "Place an order", "order"),
-        MenuItem("6", "Ask a question (FAQ)", "faq"),
-        MenuItem("7", "Talk to a human agent", "agent"),
+        # Week 2: catalog replaced with semantic search (Lead's instruction)
+        MenuItem("1", "Search for Clothes", "recommendation"),
+        MenuItem("2", "Delivery & COD",     "delivery"),
+        MenuItem("3", "Place an order",     "order"),
+        MenuItem("4", "Ask a question",     "faq"),
+        MenuItem("5", "Talk to a human",    "agent"),
     ],
     escalation_keywords=[
         "agent", "human", "representative", "operator",
@@ -144,13 +151,15 @@ def set_active(catalog: Catalog) -> None:
 
 
 # Preferred display order; anything unknown is appended after these.
-MENU_ORDER = ["price", "sizes", "stock", "delivery", "recommendation", "order", "faq", "agent"]
+MENU_ORDER = ["recommendation", "delivery", "order", "faq", "agent"]
 
 # Default labels used when the DB doesn't supply one (e.g. the injected FAQ option).
 DEFAULT_LABELS = {
-    "price": "Prices", "sizes": "Sizes & fit", "stock": "Stock availability",
-    "delivery": "Delivery & COD", "recommendation": "Product recommendation",
-    "order": "Place an order", "faq": "Ask a question (FAQ)", "agent": "Talk to a human agent",
+    "recommendation": "Search for Clothes",
+    "delivery": "Delivery & COD",
+    "order": "Place an order",
+    "faq": "Ask a question",
+    "agent": "Talk to a human",
 }
 
 

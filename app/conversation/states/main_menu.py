@@ -85,21 +85,53 @@ NO_PREVIOUS_SEARCH_REPLY = "You don't have a previous search. Please search for 
 def resume_transition(context) -> Transition:
     """Handle the 'resume' command.
 
-    If a previous search exists in session_data, jump straight into
-    ProductDiscoveryState. Otherwise stay in whichever state called this.
-    Never clears search_query/search_offset.
+    Re-runs the stored query from offset 0 so the customer sees fresh results
+    (price/stock may have changed since their last session). If no query is
+    stored, stays in the current state and explains why.
+
+    Lead: 'if you keep [search data], give a back to your last search option
+    so it's actually reachable.'
     """
-    if context.session_data.get("search_query"):
-        from app.conversation.states.product_discovery import ProductDiscoveryState
+    query = context.session_data.get("search_query")
+    if not query:
         return Transition(
-            ProductDiscoveryState(),
-            RESUME_REPLY,
+            None,
+            NO_PREVIOUS_SEARCH_REPLY,
             {"unrecognized_count": 0},
         )
+
+    # Re-fetch live: price/stock must be fresh
+    from app import data as _data
+    results = _data.search_products(query, offset=0, limit=3)
+    if not results:
+        return Transition(
+            None,
+            f"Your previous search for \"*{query}*\" has no matching products now. "
+            "Please try a new search.",
+            {"unrecognized_count": 0,
+             "search_query": None, "search_offset": 0},
+        )
+
+    has_more = bool(_data.search_products(query, offset=len(results), limit=1))
+    from app.conversation.states.search_results import SearchResultsState, _format_page
+    reply   = _format_page(results, query, start_num=1)
+    buttons = ([{"id": "show_more", "title": "Show More 👇"},
+                {"id": "main_menu", "title": "Main Menu"}]
+               if has_more else
+               [{"id": "main_menu", "title": "Main Menu"}])
+    if not has_more:
+        reply += "\n\n\u2705 That's all the products matching your search."
+
     return Transition(
-        None,
-        NO_PREVIOUS_SEARCH_REPLY,
-        {"unrecognized_count": 0},
+        SearchResultsState(),
+        reply,
+        {"unrecognized_count": 0,
+         "search_query": query, "search_offset": len(results)},
+        metadata={"interactive": {
+            "type":    "buttons",
+            "body":    reply[:1000],
+            "buttons": buttons,
+        }},
     )
 
 
@@ -163,12 +195,8 @@ class MainMenuState(State):
 
 
 def _route_intent(intent: str) -> Transition:
-    if intent == "price":
-        return content_transition(data.format_prices())
-    if intent == "sizes":
-        return content_transition(data.format_sizes())
-    if intent == "stock":
-        return content_transition(data.format_stock())
+    # Week 2: price/sizes/stock text-dumps removed per Lead instruction.
+    # All product discovery now flows through ProductDiscoveryState.
     if intent == "delivery":
         return content_transition(data.delivery_answer())
     if intent == "recommendation":
@@ -176,7 +204,7 @@ def _route_intent(intent: str) -> Transition:
         return content_transition(
             "Tell me what you're looking for! 🛍️\n\n"
             "Describe it in your own words — for example:\n"
-            "\"blue lawn suit\", \"silk shirt\", \"cotton trouser\"",
+            "\"blue lawn suit\", \"silk shirt\", \"cotton kurti\", \"eid dress\"",
             next_state=ProductDiscoveryState(),
         )
     if intent == "faq":
