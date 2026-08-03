@@ -1,9 +1,8 @@
 """Display paginated product search results."""
 
-from app import data
 from app.conversation.state import State
 from app.conversation.transition import Transition
-from app.conversation.states.main_menu import MainMenuState
+from app.conversation.states.main_menu import MainMenuState, menu_transition
 
 
 RESULTS_PAGE_SIZE = 5
@@ -20,6 +19,24 @@ BACK_COMMAND = "back"
 SHOW_MORE_COMMAND = "show more"
 
 
+def _page_reply(page: list, has_more: bool) -> str:
+    """Format a page of results plus the navigation footer."""
+    reply = "\n".join(str(product) for product in page)
+    if has_more:
+        reply += (
+            "\nType SHOW MORE to see more products."
+            "\nType BACK to search again."
+            "\nType MENU for the main menu."
+        )
+    else:
+        reply += (
+            "\nNo more matching products found."
+            "\nType BACK to search again."
+            "\nType MENU for the main menu."
+        )
+    return reply
+
+
 class SearchResultsState(State):
     """Display search results a page at a time."""
 
@@ -28,11 +45,7 @@ class SearchResultsState(State):
         text = str(message).strip().lower()
 
         if text in MAIN_MENU_COMMANDS:
-            return Transition(
-                next_state=MainMenuState(),
-                reply_text=data.format_main_menu(),
-                context_updates={"unrecognized_count": 0},
-            )
+            return menu_transition(context=context, next_state=MainMenuState())
 
         if text == BACK_COMMAND:
             from app.conversation.states.search_query import SearchQueryState
@@ -55,12 +68,12 @@ class SearchResultsState(State):
         results_offset = context.session_data.get("results_offset", 0)
 
         if results_offset != 0 and text != SHOW_MORE_COMMAND:
+            # Re-entering mid-pagination (e.g. via RESUME) - show the current
+            # page again instead of just asking for SHOW MORE.
+            current_page = search_results[max(0, results_offset - RESULTS_PAGE_SIZE):results_offset]
             return Transition(
                 next_state=SearchResultsState(),
-                reply_text=(
-                    "Please type SHOW MORE to continue, BACK to search again, "
-                    "or MENU for the main menu."
-                ),
+                reply_text=_page_reply(current_page, results_offset < len(search_results)),
                 context_updates={"unrecognized_count": 0},
             )
 
@@ -68,22 +81,8 @@ class SearchResultsState(State):
         new_offset = results_offset + len(page)
         context.session_data["results_offset"] = new_offset
 
-        formatted_reply = "\n".join(str(product) for product in page)
-        if new_offset < len(search_results):
-            formatted_reply += (
-                "\nType SHOW MORE to see more products."
-                "\nType BACK to search again."
-                "\nType MENU for the main menu."
-            )
-        else:
-            formatted_reply += (
-                "\nNo more matching products found."
-                "\nType BACK to search again."
-                "\nType MENU for the main menu."
-            )
-
         return Transition(
             next_state=SearchResultsState(),
-            reply_text=formatted_reply,
+            reply_text=_page_reply(page, new_offset < len(search_results)),
             context_updates={"unrecognized_count": 0},
         )
