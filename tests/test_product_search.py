@@ -16,6 +16,7 @@ def product(
     tags: list[str],
     best_for: list[str] | None = None,
     image_url: str = "",
+    category: str = "",
 ) -> data.Product:
     slug = name.lower().replace(" ", "-")
     return data.Product(
@@ -27,6 +28,7 @@ def product(
         url=f"https://rezorra.com/products/{slug}",
         image_url=image_url,
         id=slug,
+        category=category,
         tags=tags,
         best_for=best_for or [],
     )
@@ -104,6 +106,28 @@ class ProductSearchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.index.search("cotton", offset=-1)
 
+    def test_category_filter_scopes_results(self) -> None:
+        products = [
+            product("Cotton Item", tags=["cotton"], category="Clothing"),
+            product("Silk Shirt", tags=["silk"], category="Shirts"),
+        ]
+        index = ProductSearchIndex(products, enable_semantic=False)
+        # Empty query + category lists the whole category (score floored >= min).
+        page = index.search("", category="Shirts")
+        self.assertEqual(len(page.results), 1)
+        self.assertEqual(page.results[0].product.name, "Silk Shirt")
+        # A real query is still scoped to the category.
+        page2 = index.search("shirt", category="Shirts")
+        self.assertEqual(len(page2.results), 1)
+        self.assertEqual(page2.results[0].product.name, "Silk Shirt")
+
+    def test_stale_intents_dont_map_to_recommendation(self) -> None:
+        from app.data import canonical_intent
+        for stale in ("product_price", "product_sizes", "product_stock", "price", "stock"):
+            self.assertIsNone(canonical_intent(stale), f"{stale} should not map to a route")
+        self.assertEqual(canonical_intent("product_recommendation"), "recommendation")
+        self.assertEqual(canonical_intent("category_browse"), "category")
+
 
 class ProductSearchFlowTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -171,6 +195,44 @@ class ProductSearchFlowTests(unittest.TestCase):
         self.assertIn("couldn't find", transition.reply_text)
         button_ids = [button["id"] for button in transition.metadata["interactive"]["buttons"]]
         self.assertEqual(button_ids, ["main_menu"])
+
+    def test_results_state_free_text_starts_new_search(self) -> None:
+        """A typed product name in the results screen must trigger a fresh
+        search rather than incrementing the stuck counter (Bug 2)."""
+        context = Context(current_state=ProductDiscoveryState())
+        engine = StateMachineEngine(context)
+        engine.process_message("cotton")
+        self.assertIsInstance(context.current_state, SearchResultsState)
+
+        # Type a brand-new (matching) query while on the results screen.
+        transition = engine.process_message("cotton item")
+        self.assertEqual(context.current_state.name, SearchResultsState().name)
+        self.assertEqual(context.session_data["search_query"], "cotton item")
+        # Stays on the results screen with a fresh page of cards.
+        self.assertEqual(transition.metadata["interactive"]["type"], "cards")
+
+    def test_browse_category_lists_scoped_results(self) -> None:
+        products = [
+            product("Black Cotton Shirt", tags=["shirt", "cotton"], category="Men Shirts"),
+            product("Embroidered Kurti", tags=["kurti"], category="Kurtis"),
+            product("White Casual Shirt", tags=["cotton"], category="Men Shirts"),
+        ]
+        data.set_active(data.Catalog(products=products, categories=["Men Shirts", "Kurtis"], menu=data.SEED.menu))
+
+        context = Context(current_state=MainMenuState())
+        engine = StateMachineEngine(context)
+        # Tap the Browse by Category menu row.
+        transition = engine.process_message("category")
+        self.assertEqual(transition.metadata["interactive"]["type"], "list")
+        from app.conversation.states.category_browse import CategoryBrowseState
+        self.assertIsInstance(context.current_state, CategoryBrowseState)
+
+        # Tap a category row -> scoped results.
+        page = engine.process_message("Kurtis")
+        self.assertEqual(context.session_data["search_category"], "Kurtis")
+        cards = page.metadata["interactive"]["cards"]
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]["caption"].splitlines()[0], "*Embroidered Kurti*")
 
 
 if __name__ == "__main__":
