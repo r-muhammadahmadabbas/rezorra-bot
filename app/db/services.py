@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
     Business,
+    Category,
     DeliveryZone,
     EscalationRule,
     FAQEntry,
@@ -39,6 +40,16 @@ async def get_products(db: AsyncSession, business_id: str) -> list[Product]:
         Product.business_id == business_id, Product.is_active.is_(True)
     )
     return list((await db.execute(stmt)).scalars().all())
+
+
+async def get_categories(db: AsyncSession, business_id: str) -> list[Category]:
+    """All (active) categories for a business, as id -> name mapping data."""
+    stmt = (
+        select(Category.id, Category.name)
+        .where(Category.business_id == business_id)
+        .order_by(Category.name)
+    )
+    return list((await db.execute(stmt)).all())
 
 
 async def get_variants(db: AsyncSession, product_ids: list[str]) -> list[ProductVariant]:

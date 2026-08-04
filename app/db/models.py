@@ -23,6 +23,15 @@ class Business(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class Category(Base):
+    __tablename__ = "categories"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    business_id = Column(UUID(as_uuid=True), ForeignKey("businesses.id"))
+    name = Column(String)
+    description = Column(String)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 class Product(Base):
     __tablename__ = "products"
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
