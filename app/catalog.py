@@ -60,11 +60,14 @@ async def _load_from_db() -> data.Catalog:
 
     # Aggregate variants (size/color/stock rows) into the flat Product shape.
     sizes_by_product: dict[str, list[str]] = {}
+    colors_by_product: dict[str, list[str]] = {}
     stock_by_product: dict[str, int] = {}
     for v in variants:
         pid = str(v.product_id)
         if v.size and v.size not in sizes_by_product.setdefault(pid, []):
             sizes_by_product[pid].append(v.size)
+        if v.color and v.color not in colors_by_product.setdefault(pid, []):
+            colors_by_product[pid].append(v.color)
         stock_by_product[pid] = stock_by_product.get(pid, 0) + int(v.stock_quantity or 0)
 
     products = [
@@ -74,6 +77,12 @@ async def _load_from_db() -> data.Catalog:
             sizes=sizes_by_product.get(str(p.id), []),
             stock=stock_by_product.get(str(p.id), 0),
             description=p.description or "",
+            id=str(p.id),
+            url=p.product_url or "",
+            image_url=p.image_url or "",
+            colors=colors_by_product.get(str(p.id), []),
+            tags=[tag for tag in (p.tags or []) if tag],
+            best_for=[value for value in (p.best_for or []) if value],
         )
         for p in db_products
     ]

@@ -40,6 +40,15 @@ class Product:
     description: str = ""
     url: str = ""          # product page on the Rezorra website
     image_url: str = ""    # direct link to the product photo (for WhatsApp Image Cards)
+    id: str | None = None
+    colors: list[str] = field(default_factory=list)
+    tags: list[str] = field(default_factory=list)
+    best_for: list[str] = field(default_factory=list)
+
+    @property
+    def product_url(self) -> str:
+        """Compatibility alias for the database column name."""
+        return self.url
 
 
 @dataclass
@@ -94,21 +103,29 @@ SEED = Catalog(
             "Floral Lawn Suit", 3850, ["S", "M", "L", "XL"], 45,
             "Premium 3-piece printed lawn suit with chiffon dupatta.",
             url="https://rezorra.com/products/floral-lawn-suit",
+            id="seed-floral-lawn-suit", tags=["lawn", "printed", "3-piece"],
+            best_for=["summer", "eid", "everyday"],
         ),
         Product(
             "Embroidered Kurti", 2490, ["S", "M", "L"], 20,
             "Elegant 1-piece cotton kurti with delicate embroidery.",
             url="https://rezorra.com/products/embroidered-kurti",
+            id="seed-embroidered-kurti", tags=["embroidered", "cotton", "kurti"],
+            best_for=["eid", "casual", "office"],
         ),
         Product(
             "Classic Cotton Trouser", 1450, ["S", "M", "L", "XL"], 60,
             "Slim-fit comfortable cotton trouser.",
             url="https://rezorra.com/products/classic-cotton-trouser",
+            id="seed-classic-cotton-trouser", tags=["cotton", "trouser", "pants"],
+            best_for=["everyday", "office"],
         ),
         Product(
             "Silk Party Shirt", 4800, ["M", "L"], 5,
             "Luxurious pure silk printed shirt with hand-crafted embellishments.",
             url="https://rezorra.com/products/silk-party-shirt",
+            id="seed-silk-party-shirt", tags=["silk", "printed", "party"],
+            best_for=["party", "formal", "wedding"],
         ),
     ],
     faqs=[
@@ -149,6 +166,15 @@ def set_active(catalog: Catalog) -> None:
     global ACTIVE, _faq_embeddings
     ACTIVE = catalog
     _faq_embeddings = None
+    # Product search keeps its own derived index.  Import lazily to avoid a
+    # module cycle (`product_search` reads the active catalog from this module).
+    try:
+        from app.product_search import invalidate_product_index
+        invalidate_product_index()
+    except ImportError:
+        # Import-time callers and minimal tooling may not have the search module
+        # available yet; the next search will build its index lazily.
+        pass
 
 
 # Preferred display order; anything unknown is appended after these.
@@ -173,7 +199,9 @@ def build_menu(pairs: list[tuple[str, str]]) -> list[MenuItem]:
         if intent and intent not in label_by_intent:
             label_by_intent[intent] = label.strip() or DEFAULT_LABELS.get(intent, intent.title())
 
-    # Guarantee an FAQ entry even if the DB has none.
+    # Product discovery and FAQs are core flows even if an older DB menu has
+    # not been updated yet.
+    label_by_intent.setdefault("recommendation", DEFAULT_LABELS["recommendation"])
     label_by_intent.setdefault("faq", DEFAULT_LABELS["faq"])
 
     ordered = sorted(label_by_intent, key=lambda i: MENU_ORDER.index(i) if i in MENU_ORDER else len(MENU_ORDER))
@@ -414,46 +442,26 @@ def match_faq_exact(message: str) -> Faq | None:
 
 
 def search_products(query: str, offset: int = 0, limit: int = 3) -> list[Product]:
-    """Search the catalog for products matching a free-text query.
+    """Return a page of Dev 2's ranked semantic/fuzzy product matches.
 
-    ── DEV 4 (Hasnat) note ─────────────────────────────────────────────────────
-    This is a temporary keyword-based mock so that the Product Discovery Flow
-    can be developed and tested independently of Dev 2's semantic search work.
-
-    When Dev 2 delivers the real cosine-similarity / pgvector implementation,
-    replace the body of this function with a call to the DB service.  The
-    signature (query, offset, limit) → list[Product] must stay the same so
-    the ProductDiscoveryState doesn't need to change at all.
-    ────────────────────────────────────────────────────────────────────────────
-
-    Args:
-        query:  Customer's free-text description, e.g. "blue lawn suit".
-        offset: How many top results to skip (used by "Show More" pagination).
-        limit:  How many results to return in this batch (default 3).
-
-    Returns:
-        A list of up to `limit` Product objects, or an empty list if nothing
-        matches.
+    The list-returning interface is the shared Dev2/Dev4 contract.  Ranking,
+    Roman-Urdu normalization, cosine similarity and thresholding live in
+    ``app.product_search``; this facade unwraps ``ProductMatch`` objects for
+    the conversation flow.  A one-item page is allowed internally so callers
+    can cheaply determine whether a Show More page exists.
     """
-    if not query or not ACTIVE.products:
+    if not query or not ACTIVE.products or limit <= 0 or offset < 0:
         return []
+    from app.product_search import search_products as ranked_search
 
-    normalized = _normalize_query(query)
-    tokens = set(normalized.split())
-
-    scored: list[tuple[float, Product]] = []
-    for product in ACTIVE.products:
-        product_text = _normalize_query(f"{product.name} {product.description}")
-        # Score = number of query tokens that appear in the product text
-        score = sum(1 for t in tokens if t and t in product_text)
-        if score > 0:
-            scored.append((score, product))
-
-    # Sort by score descending; stable sort keeps catalog order for ties
-    scored.sort(key=lambda x: x[0], reverse=True)
-    page = [p for _, p in scored]
-
-    return page[offset: offset + limit]
+    ranked_page = ranked_search(
+        query,
+        offset=offset,
+        # The ranked API enforces user-facing page sizes of 3-5. Dev4 uses
+        # limit=1 only as a look-ahead probe, so fetch 3 and unwrap one.
+        limit=max(3, min(5, limit)),
+    )
+    return [match.product for match in ranked_page.results[:limit]]
 
 
 def is_escalation(message: str) -> bool:
