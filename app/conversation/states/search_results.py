@@ -13,8 +13,15 @@ from app.conversation.states.main_menu import (
     content_transition,
     menu_transition,
 )
-
-PAGE_SIZE = 3
+from app.conversation.states.product_discovery import (
+    PAGE_SIZE,
+    _BTN_MAIN_MENU,
+    _BTN_SHOW_MORE,
+    _BTN_BACK,
+    _BTN_BROWSE_CATEGORY,
+    _format_page,
+    _format_range,
+)
 
 MAIN_MENU_COMMANDS = {"menu", "main menu", "main_menu", "0"}
 SHOW_MORE_TRIGGERS = {
@@ -23,10 +30,6 @@ SHOW_MORE_TRIGGERS = {
 BACK_TRIGGERS = {
     "back", "wapas", "try again", "new search", "search again", "dobara",
 }
-
-_BTN_MAIN_MENU = {"id": "main_menu", "title": "Main Menu"}
-_BTN_SHOW_MORE = {"id": "show_more", "title": "Show More 👇"}
-_BTN_BACK = {"id": "back", "title": "Search Again"}
 
 
 class SearchResultsState(State):
@@ -52,6 +55,14 @@ class SearchResultsState(State):
         if text_lower in SHOW_MORE_TRIGGERS:
             return _next_page(context)
 
+        # Anything non-empty is a genuine new search query, not a stuck input:
+        # the user is describing a new product. Reset state and run it.
+        if text:
+            from app.conversation.states.product_discovery import _run_search
+            context.unrecognized_count = 0
+            return _run_search(text, context)
+
+        # Empty input: re-prompt with the available navigation buttons only.
         query = context.session_data.get("search_query", "")
         offset = context.session_data.get("search_offset", 0)
         has_more = bool(
@@ -77,17 +88,24 @@ def page_cards_payload(products: list, has_more: bool) -> dict:
     """Build one image card per product plus navigation buttons."""
     cards = []
     for product in products:
-        sizes = ", ".join(product.sizes) if product.sizes else "N/A"
         url = product.url or (
             f"https://rezorra.com/search?q={product.name.replace(' ', '+')}"
         )
+        sizes = ", ".join(product.sizes) if product.sizes else "N/A"
+        colors = ", ".join(product.colors) if product.colors else ""
+        stock_tag = "In stock" if product.stock > 0 else "Out of stock"
+        caption_parts = [f"*{product.name}*"]
+        if product.category:
+            caption_parts.append(f"📂 {product.category}")
+        if colors:
+            caption_parts.append(f"🎨 Colors: {colors}")
+        caption_parts.append(f"💰 Rs. {int(product.price)}")
+        caption_parts.append(f"📏 Sizes: {sizes}")
+        caption_parts.append(f"📦 {stock_tag} ({product.stock})")
+        caption = "\n".join(caption_parts)
         cards.append({
             "image_url": product.image_url or "",
-            "caption": (
-                f"*{product.name}*\n"
-                f"💰 Rs. {int(product.price)}\n"
-                f"📏 Sizes: {sizes}"
-            ),
+            "caption": caption,
             "link": url,
         })
     buttons = (
@@ -100,6 +118,7 @@ def page_cards_payload(products: list, has_more: bool) -> dict:
 def _next_page(context) -> Transition:
     """Fetch the next ranked page using the stored query and live catalog."""
     query = context.session_data.get("search_query")
+    category = context.session_data.get("search_category")
     offset = context.session_data.get("search_offset", 0)
 
     if not query:
@@ -107,22 +126,23 @@ def _next_page(context) -> Transition:
         return content_transition(
             "Your search has expired. Tell me what you're looking for! 🛍️",
             next_state=ProductDiscoveryState(),
-            buttons=[_BTN_MAIN_MENU],
+            buttons=[_BTN_BROWSE_CATEGORY, _BTN_MAIN_MENU],
         )
 
-    results = data.search_products(query, offset=offset, limit=PAGE_SIZE)
+    results = data.search_products(query, offset=offset, limit=PAGE_SIZE, category=category)
     if not results:
         return content_transition(
             "✅ You've seen all matching products!\n\n"
             "Type a new product name to search again, or tap Main Menu.",
-            buttons=[_BTN_MAIN_MENU],
+            buttons=[_BTN_BROWSE_CATEGORY, _BTN_MAIN_MENU],
         )
 
     has_more = bool(
-        data.search_products(query, offset=offset + len(results), limit=1)
+        data.search_products(query, offset=offset + len(results), limit=1, category=category)
     )
     next_offset = offset + len(results)
     reply = _format_page(results, query, offset + 1)
+    reply = _format_range(offset + 1, results, None) + reply
     if not has_more:
         reply += "\n\n✅ That's all the products matching your search."
 
