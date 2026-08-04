@@ -36,7 +36,9 @@ RESET = {"unrecognized_count": 0}
 
 # ── Nav button definitions (reused in several places) ────────────────────────
 _BTN_MAIN_MENU = {"id": "main_menu",  "title": "Main Menu"}
+_BTN_BROWSE_CATEGORY = {"id": "category", "title": "Browse by Category"}
 _BTN_SHOW_MORE = {"id": "show_more",  "title": "Show More 👇"}
+_BTN_BACK = {"id": "back", "title": "Search Again"}
 
 
 class ProductDiscoveryState(State):
@@ -80,20 +82,25 @@ def _ask_what_they_want() -> Transition:
         metadata={"interactive": {
             "type": "buttons",
             "body": body,
-            "buttons": [_BTN_MAIN_MENU],
+            "buttons": [_BTN_BROWSE_CATEGORY, _BTN_MAIN_MENU],
         }},
     )
 
 
-def _run_search(query: str, context) -> Transition:
-    """Run data.search_products(), format the first page, go to SearchResultsState."""
-    results = data.search_products(query, offset=0, limit=PAGE_SIZE)
+def _run_search(query: str, context, *, category: str | None = None) -> Transition:
+    """Run data.search_products(), format the first page, go to SearchResultsState.
+
+    ``category`` scopes the search to a single category (used by the
+    "Browse by Category" flow). The category is remembered so Show More stays
+    in scope.
+    """
+    results = data.search_products(query, offset=0, limit=PAGE_SIZE, category=category)
 
     if not results:
         return _no_results(query, context)
 
-    # Peek ahead to see if there is a second page
-    has_more = bool(data.search_products(query, offset=len(results), limit=1))
+    # Peek ahead to see if there is a second page.
+    has_more = bool(data.search_products(query, offset=len(results), limit=1, category=category))
     next_offset = len(results)
 
     reply = _format_page(results, query, start_num=1)
@@ -101,14 +108,24 @@ def _run_search(query: str, context) -> Transition:
         reply += "\n\n✅ That's all the products matching your search."
 
     from app.conversation.states.search_results import SearchResultsState, page_cards_payload
+    updates = {
+        **RESET,
+        "search_query":  query or (category or ""),
+        "search_offset": next_offset,
+        # Always (re)set the category scope so a fresh free-text search clears a
+        # previous "Browse by Category" scope and vice-versa.
+        "search_category": category or None,
+    }
     return Transition(
         SearchResultsState(),
         reply,
-        {
-            **RESET,
-            "search_query":  query,
-            "search_offset": next_offset,
-        },
+        updates,
+        metadata={"interactive": page_cards_payload(results, has_more)},
+    )
+    return Transition(
+        SearchResultsState(),
+        reply,
+        updates,
         metadata={"interactive": page_cards_payload(results, has_more)},
     )
 
@@ -128,7 +145,7 @@ def _no_results(query: str, context) -> Transition:
         None,
         body,
         {"unrecognized_count": count,
-         "search_query": None, "search_offset": 0},
+         "search_query": None, "search_offset": 0, "search_category": None},
         metadata={"interactive": {
             "type":    "buttons",
             "body":    f"No results for \"{query}\". Try a different description.",
@@ -183,13 +200,31 @@ def _format_page(products: list, query: str, start_num: int = 1) -> str:
     ─────────────────────────────────────────────────────────────────────────
     """
     lines = [f"Here are products matching *\"{query}\"*:\n"]
-    for i, product in enumerate(products, start=start_num):
+    for index, product in enumerate(products, start=start_num):
         url = product.url or f"https://rezorra.com/search?q={product.name.replace(' ', '+')}"
         sizes = ", ".join(product.sizes) if product.sizes else "N/A"
-        lines.append(
-            f"*{i}. {product.name}*\n"
+        colors = ", ".join(product.colors) if product.colors else ""
+        stock_tag = "In stock" if product.stock > 0 else "Out of stock"
+        block = f"*{index}. {product.name}*\n"
+        if product.category:
+            block += f"   📂 {product.category}\n"
+        if colors:
+            block += f"   🎨 Colors: {colors}\n"
+        block += (
             f"   💰 Rs. {int(product.price)}\n"
             f"   📏 Sizes: {sizes}\n"
+            f"   📦 {stock_tag} ({product.stock})\n"
             f"   🔗 {url}\n"
         )
+        lines.append(block)
     return "\n".join(lines)
+
+
+def _format_range(start_num: int, products: list, total: int | None) -> str:
+    """Build the 'Showing X-Y of N' line for a page."""
+    if not products:
+        return ""
+    end = start_num + len(products) - 1
+    if total is None:
+        return f"Showing {start_num}-{end}.\n"
+    return f"Showing {start_num}-{end} of {total}.\n"
