@@ -51,6 +51,8 @@ from app.senders.base import Sender, Button, Row
 async def handle(msg: IncomingMessage, wa: Sender) -> None:
     if msg.value == "price":
         await wa.send_text(msg.user_id, "Prices start from PKR 2,500")
+    elif msg.value == "search":
+        await wa.send_list(msg.user_id, "What are you looking for?", [Row("cloth", "Search for Clothes")])
 ```
 
 ### What you receive - `IncomingMessage`
@@ -84,6 +86,10 @@ await wa.send_list(user_id, "body", [              # max 10
     Row("price", "Price", "Check the price"),
     Row("sizes", "Sizes", "Available sizes"),
 ], button_label="View options", header="Rezorra")
+
+await wa.send_image_card(user_id, "https://example.com/image.jpg", 
+                         "*Floral Lawn Suit*\n💰 Rs. 3850\n📏 Sizes: S, M, L, XL", 
+                         "https://rezorra.com/products/floral-lawn-suit")
 ```
 
 WhatsApp's limits are enforced locally and raise `ValueError`, so you find out on
