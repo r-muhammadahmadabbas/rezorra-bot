@@ -93,6 +93,7 @@ def resume_transition(context) -> Transition:
     so it's actually reachable.'
     """
     query = context.session_data.get("search_query")
+    category = context.session_data.get("search_category")
     if not query:
         return Transition(
             None,
@@ -102,7 +103,7 @@ def resume_transition(context) -> Transition:
 
     # Re-fetch live: price/stock must be fresh
     from app import data as _data
-    results = _data.search_products(query, offset=0, limit=3)
+    results = _data.search_products(query, offset=0, limit=3, category=category)
     if not results:
         return Transition(
             None,
@@ -112,7 +113,7 @@ def resume_transition(context) -> Transition:
              "search_query": None, "search_offset": 0},
         )
 
-    has_more = bool(_data.search_products(query, offset=len(results), limit=1))
+    has_more = bool(_data.search_products(query, offset=len(results), limit=1, category=category))
     from app.conversation.states.search_results import (
         SearchResultsState,
         page_cards_payload,
@@ -122,11 +123,14 @@ def resume_transition(context) -> Transition:
     if not has_more:
         reply += "\n\n\u2705 That's all the products matching your search."
 
+    updates = {"unrecognized_count": 0,
+               "search_query": query, "search_offset": len(results)}
+    if category:
+        updates["search_category"] = category
     return Transition(
         SearchResultsState(),
         reply,
-        {"unrecognized_count": 0,
-         "search_query": query, "search_offset": len(results)},
+        updates,
         metadata={"interactive": page_cards_payload(results, has_more)},
     )
 
@@ -210,6 +214,12 @@ def _route_intent(intent: str) -> Transition:
             "\"COD\", \"return policy\" or \"where are you located\".",
             next_state=FAQState(),
         )
+    if intent == "category":
+        from app.conversation.states.category_browse import (
+            CategoryBrowseState,
+            category_transition,
+        )
+        return category_transition(next_state=CategoryBrowseState())
     if intent == "order":
         from app.conversation.states.handoff import HandoffState
         return content_transition(
