@@ -41,6 +41,7 @@ class Product:
     url: str = ""          # product page on the Rezorra website
     image_url: str = ""    # direct link to the product photo (for WhatsApp Image Cards)
     id: str | None = None
+    category: str = ""     # category name (e.g. "Kurtis") - used for matching/display
     colors: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
     best_for: list[str] = field(default_factory=list)
@@ -62,18 +63,31 @@ class Faq:
 class MenuItem:
     number: str      # display number the user types, e.g. "1"
     label: str       # what the user sees, e.g. "Prices"
-    intent: str      # canonical action: price/sizes/stock/delivery/order/recommendation/faq/agent
+    intent: str      # canonical action: recommendation/delivery/order/faq/agent/category
 
 
 # Canonical intents the state machine knows how to handle.
-INTENTS = {"recommendation", "delivery", "order", "faq", "agent"}
+INTENTS = {"recommendation", "delivery", "order", "faq", "agent", "category"}
+
+# Intents that used to exist (price/sizes/stock) are intentionally NOT mapped
+# anymore - they must NOT collapse into `recommendation` just because the key
+# contains "product".
+_STALE_INTENTS = {
+    "price", "prices", "stock", "sizes",
+    "product_price", "product_sizes", "product_stock",
+}
 
 
 def canonical_intent(raw: str) -> str | None:
     """Map any DB option_key / target_intent to one canonical intent."""
     t = (raw or "").lower()
-    # Product search is the primary feature — map all discovery-related words
-    if any(w in t for w in ("recommend", "search", "find", "browse", "product", "clothes", "shop")):
+    if t in _STALE_INTENTS:
+        return None
+    # A category browse option (option_key/target_intent containing "category").
+    if "category" in t or "categor" in t:
+        return "category"
+    # Product search is the primary feature - map all discovery-related words.
+    if any(w in t for w in ("recommend", "search", "find", "browse", "clothes", "shop")):
         return "recommendation"
     if "deliver" in t or "cod" in t or "shipping" in t:
         return "delivery"
@@ -90,6 +104,7 @@ def canonical_intent(raw: str) -> str | None:
 class Catalog:
     products: list[Product] = field(default_factory=list)
     faqs: list[Faq] = field(default_factory=list)
+    categories: list[str] = field(default_factory=list)
     menu: list[MenuItem] = field(default_factory=list)
     escalation_keywords: list[str] = field(default_factory=list)
     source: str = "seed"
@@ -103,29 +118,29 @@ SEED = Catalog(
             "Floral Lawn Suit", 3850, ["S", "M", "L", "XL"], 45,
             "Premium 3-piece printed lawn suit with chiffon dupatta.",
             url="https://rezorra.com/products/floral-lawn-suit",
-            id="seed-floral-lawn-suit", tags=["lawn", "printed", "3-piece"],
-            best_for=["summer", "eid", "everyday"],
+            id="seed-floral-lawn-suit", category="Lawn Suits",
+            tags=["lawn", "printed", "3-piece"], best_for=["summer", "eid", "everyday"],
         ),
         Product(
             "Embroidered Kurti", 2490, ["S", "M", "L"], 20,
             "Elegant 1-piece cotton kurti with delicate embroidery.",
             url="https://rezorra.com/products/embroidered-kurti",
-            id="seed-embroidered-kurti", tags=["embroidered", "cotton", "kurti"],
-            best_for=["eid", "casual", "office"],
+            id="seed-embroidered-kurti", category="Kurtis",
+            tags=["embroidered", "cotton", "kurti"], best_for=["eid", "casual", "office"],
         ),
         Product(
             "Classic Cotton Trouser", 1450, ["S", "M", "L", "XL"], 60,
             "Slim-fit comfortable cotton trouser.",
             url="https://rezorra.com/products/classic-cotton-trouser",
-            id="seed-classic-cotton-trouser", tags=["cotton", "trouser", "pants"],
-            best_for=["everyday", "office"],
+            id="seed-classic-cotton-trouser", category="Trousers",
+            tags=["cotton", "trouser", "pants"], best_for=["everyday", "office"],
         ),
         Product(
             "Silk Party Shirt", 4800, ["M", "L"], 5,
             "Luxurious pure silk printed shirt with hand-crafted embellishments.",
             url="https://rezorra.com/products/silk-party-shirt",
-            id="seed-silk-party-shirt", tags=["silk", "printed", "party"],
-            best_for=["party", "formal", "wedding"],
+            id="seed-silk-party-shirt", category="Shirts",
+            tags=["silk", "printed", "party"], best_for=["party", "formal", "wedding"],
         ),
     ],
     faqs=[
@@ -148,11 +163,13 @@ SEED = Catalog(
     menu=[
         # Week 2: catalog replaced with semantic search
         MenuItem("1", "Search for Clothes", "recommendation"),
-        MenuItem("2", "Delivery & COD",     "delivery"),
-        MenuItem("3", "Place an order",     "order"),
-        MenuItem("4", "Ask a question",     "faq"),
-        MenuItem("5", "Talk to a human",    "agent"),
+        MenuItem("2", "Browse by Category",  "category"),
+        MenuItem("3", "Delivery & COD",     "delivery"),
+        MenuItem("4", "Place an order",     "order"),
+        MenuItem("5", "Ask a question",     "faq"),
+        MenuItem("6", "Talk to a human",    "agent"),
     ],
+    categories=["Lawn Suits", "Kurtis", "Trousers", "Shirts", "Party Wear"],
     escalation_keywords=[
         "agent", "human", "representative", "operator",
         "numainda", "banda", "bande", "insaan", "baat karao", "baat karni",
@@ -178,11 +195,12 @@ def set_active(catalog: Catalog) -> None:
 
 
 # Preferred display order; anything unknown is appended after these.
-MENU_ORDER = ["recommendation", "delivery", "order", "faq", "agent"]
+MENU_ORDER = ["recommendation", "category", "delivery", "order", "faq", "agent"]
 
 # Default labels used when the DB doesn't supply one (e.g. the injected FAQ option).
 DEFAULT_LABELS = {
     "recommendation": "Search for Clothes",
+    "category": "Browse by Category",
     "delivery": "Delivery & COD",
     "order": "Place an order",
     "faq": "Ask a question",
@@ -192,16 +210,16 @@ DEFAULT_LABELS = {
 
 def build_menu(pairs: list[tuple[str, str]]) -> list[MenuItem]:
     """Turn (raw_key_or_intent, label) pairs into a clean, de-duplicated, ordered
-    and numbered menu keyed by intent. Always includes an FAQ option."""
+    and numbered menu keyed by intent. Core flows (recommendation, category, faq)
+    are always present even if an older DB menu has not been updated yet."""
     label_by_intent: dict[str, str] = {}
     for raw, label in pairs:
         intent = canonical_intent(raw) or canonical_intent(label)
         if intent and intent not in label_by_intent:
             label_by_intent[intent] = label.strip() or DEFAULT_LABELS.get(intent, intent.title())
 
-    # Product discovery and FAQs are core flows even if an older DB menu has
-    # not been updated yet.
     label_by_intent.setdefault("recommendation", DEFAULT_LABELS["recommendation"])
+    label_by_intent.setdefault("category", DEFAULT_LABELS["category"])
     label_by_intent.setdefault("faq", DEFAULT_LABELS["faq"])
 
     ordered = sorted(label_by_intent, key=lambda i: MENU_ORDER.index(i) if i in MENU_ORDER else len(MENU_ORDER))
@@ -441,7 +459,9 @@ def match_faq_exact(message: str) -> Faq | None:
     return None
 
 
-def search_products(query: str, offset: int = 0, limit: int = 3) -> list[Product]:
+def search_products(
+    query: str, offset: int = 0, limit: int = 3, category: str | None = None
+) -> list[Product]:
     """Return a page of Dev 2's ranked semantic/fuzzy product matches.
 
     The list-returning interface is the shared Dev2/Dev4 contract.  Ranking,
@@ -449,8 +469,15 @@ def search_products(query: str, offset: int = 0, limit: int = 3) -> list[Product
     ``app.product_search``; this facade unwraps ``ProductMatch`` objects for
     the conversation flow.  A one-item page is allowed internally so callers
     can cheaply determine whether a Show More page exists.
+
+    ``category`` restricts the search to products whose category name matches
+    (case-insensitive) — used by the "Browse by Category" flow.
     """
-    if not query or not ACTIVE.products or limit <= 0 or offset < 0:
+    if not ACTIVE.products or limit <= 0 or offset < 0:
+        return []
+    # An empty query is only valid with an explicit category filter (category
+    # browsing lists a whole category).  Otherwise there is nothing to rank.
+    if not query and not category:
         return []
     from app.product_search import search_products as ranked_search
 
@@ -460,8 +487,33 @@ def search_products(query: str, offset: int = 0, limit: int = 3) -> list[Product
         # The ranked API enforces user-facing page sizes of 3-5. Dev4 uses
         # limit=1 only as a look-ahead probe, so fetch 3 and unwrap one.
         limit=max(3, min(5, limit)),
+        category=category,
     )
     return [match.product for match in ranked_page.results[:limit]]
+
+
+def search_page(
+    query: str, offset: int = 0, limit: int = 3, category: str | None = None
+) -> Any:
+    """Like :func:`search_products` but returns the full ranked ``SearchPage``
+    so callers can read ``total_matches`` / ``next_offset`` / ``has_more``."""
+    if not ACTIVE.products or limit <= 0 or offset < 0:
+        from app.product_search import SearchPage
+        return SearchPage(
+            query=query or "", normalized_query="", no_match=not query and not category
+        )
+    if not query and not category:
+        from app.product_search import SearchPage
+        return SearchPage(
+            query=query or "", normalized_query="", no_match=True
+        )
+    from app.product_search import search_products as ranked_search
+    return ranked_search(
+        query,
+        offset=offset,
+        limit=max(3, min(5, limit)),
+        category=category,
+    )
 
 
 def is_escalation(message: str) -> bool:
