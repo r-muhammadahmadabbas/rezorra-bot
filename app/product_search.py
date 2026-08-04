@@ -37,9 +37,11 @@ except ImportError:  # pragma: no cover - exercised by minimal deployments
 DEFAULT_PAGE_SIZE = 5
 MIN_PAGE_SIZE = 3
 MAX_PAGE_SIZE = 5
-# Scores are in [0, 1].  This is deliberately high enough to reject a merely
-# "closest" product while still allowing short Roman-Urdu queries.
-PRODUCT_MIN_SCORE = float(os.getenv("REZORRA_PRODUCT_MIN_SCORE", "0.38"))
+# Scores are in [0, 1].  Raised high when the catalog was small, the threshold
+# was 0.38 which is too tight for messy Roman-Urdu/typo queries whose cosine
+# similarity lands in the 0.30-0.38 band. 0.30 keeps the (now token-gated)
+# lexical false positives out while letting genuine paraphrases through.
+PRODUCT_MIN_SCORE = float(os.getenv("REZORRA_PRODUCT_MIN_SCORE", "0.30"))
 
 _STOP_WORDS = {
     "a", "an", "and", "chahiye", "do", "for", "hai", "hain", "i", "in",
@@ -127,6 +129,7 @@ def _record_for(product: data.Product) -> _ProductRecord:
     name = normalize_query(product.name)
     fields = [
         product.name,
+        product.category,
         product.description,
         product.sizes,
         product.colors,
@@ -202,15 +205,42 @@ class ProductSearchIndex:
             return [None] * len(self._records)
 
     @staticmethod
+    def _token_overlap(query_tokens: set[str], product_tokens: set[str]) -> float:
+        """Fraction of query tokens that match a product token by substring.
+
+        A query token matches if it is a substring of, or contains, a product
+        token. This handles inflections ("shirts" <-> "shirt") and Roman-Urdu
+        spellings while rejecting accidental substring coincidences such as
+        "pants" against "pastel"/"party" (no token relationship -> no match).
+        """
+        if not query_tokens:
+            return 0.0
+        matched = 0
+        for q in query_tokens:
+            if len(q) < 2:
+                continue
+            for p in product_tokens:
+                if len(p) < 2:
+                    continue
+                if q in p or p in q:
+                    matched += 1
+                    break
+        return matched / len(query_tokens)
+
+    @staticmethod
     def _lexical_score(query: str, record: _ProductRecord) -> float:
         query_tokens = set(query.split())
         if not query_tokens:
             return 0.0
 
-        name_overlap = len(query_tokens & record.name_tokens) / len(query_tokens)
-        field_overlap = len(query_tokens & record.tokens) / len(query_tokens)
-        name_similarity = _similarity(query, record.name_text, partial=True)
-        field_similarity = _similarity(query, record.searchable_text, partial=True)
+        name_overlap = ProductSearchIndex._token_overlap(query_tokens, record.name_tokens)
+        field_overlap = ProductSearchIndex._token_overlap(query_tokens, record.tokens)
+        # Fuzzy substring similarity is noisy for short queries (e.g. "pants"
+        # substring-matches "pastel"), so only apply it when the query and the
+        # field actually share a token. Otherwise unrelated items get a phantom
+        # lexical score and surface above the threshold.
+        name_similarity = _similarity(query, record.name_text, partial=True) if name_overlap else 0.0
+        field_similarity = _similarity(query, record.searchable_text, partial=True) if field_overlap else 0.0
 
         # Name and explicit metadata are stronger evidence than a broad
         # description.  Exact phrases receive a full score.
@@ -229,6 +259,7 @@ class ProductSearchIndex:
         offset: int = 0,
         limit: int = DEFAULT_PAGE_SIZE,
         min_score: float = PRODUCT_MIN_SCORE,
+        category: str | None = None,
     ) -> SearchPage:
         if offset < 0:
             raise ValueError("offset must be non-negative")
@@ -238,27 +269,48 @@ class ProductSearchIndex:
             raise ValueError("min_score must be between 0 and 1")
 
         normalized = normalize_query(query)
+        want_category = (category or "").strip().lower()
         page = SearchPage(
             query=str(query or ""), normalized_query=normalized,
             offset=offset, limit=limit,
         )
-        if not normalized:
+        # An empty query is only meaningful with a category filter: browsing a
+        # whole category lists every matching product. Without either, no match.
+        if not normalized and not want_category:
             page.no_match = offset == 0
             return page
 
+        # Scope the candidate records to the requested category when given.
+        if want_category:
+            records = [
+                r for r in self._records
+                if (r.product.category or "").lower() == want_category
+            ]
+        else:
+            records = list(self._records)
+
         semantic_scores = self._semantic_scores(normalized)
+        # Map each filtered record back to its semantic score via the full index.
+        # _semantic_scores returns one score per record in self._records order,
+        # so look it up by the record's position in the full collection.
+        by_identity = {id(r): i for i, r in enumerate(self._records)}
         ranked: list[tuple[int, ProductMatch]] = []
-        for index, record in enumerate(self._records):
+        for seq, record in enumerate(records):
+            idx = by_identity[id(record)]
             lexical = self._lexical_score(normalized, record)
-            semantic = semantic_scores[index]
+            semantic = semantic_scores[idx]
             if semantic is None:
                 score = lexical
             else:
                 # Preserve strong lexical intent while allowing a semantic
                 # paraphrase to surface a product with little token overlap.
                 score = max(lexical, 0.65 * semantic + 0.35 * lexical)
+            # When only a category was requested (no free text), surface every
+            # product in that category above the threshold.
+            if not normalized:
+                score = max(score, 0.6)
             if score >= min_score:
-                ranked.append((index, ProductMatch(record.product, score, lexical, semantic)))
+                ranked.append((seq, ProductMatch(record.product, score, lexical, semantic)))
 
         ranked.sort(key=lambda item: (-item[1].score, item[0]))
         page.total_matches = len(ranked)
@@ -292,9 +344,10 @@ def search_products(
     offset: int = 0,
     limit: int = DEFAULT_PAGE_SIZE,
     min_score: float = PRODUCT_MIN_SCORE,
+    category: str | None = None,
 ) -> SearchPage:
     """Search the active DB/seed catalog and return one bounded result page."""
     return get_product_index().search(
-        query, offset=offset, limit=limit, min_score=min_score
+        query, offset=offset, limit=limit, min_score=min_score, category=category
     )
 
