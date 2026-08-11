@@ -1,11 +1,17 @@
-"""StateMachineEngine - coordinates one turn (Dev 3's design).
+"""StateMachineEngine - coordinates one conversation turn.
 
-Asks the current state to handle the message, applies the Transition to the
-Context, and returns the full Transition so the caller can read both the
-reply text and any interactive-message metadata (Dev 1's native UI layer).
-No business logic lives here.
+Dev 3 responsibility:
+- Ask the current state to handle the message.
+- Apply the returned Transition.
+- Update Context.
+- Track the customer's WhatsApp messaging-window activity.
+
+No state-specific business logic belongs here.
 """
+
 from __future__ import annotations
+
+from datetime import datetime, timezone
 
 from app.conversation.context import Context
 from app.conversation.transition import Transition
@@ -16,20 +22,73 @@ class StateMachineEngine:
         self.context = context
 
     def process_message(self, message: str) -> Transition:
+        # ---------------------------------------------------------
+        # 1. Get current state
+        # ---------------------------------------------------------
+
         current_state = self.context.current_state
-        transition = current_state.handle(self.context, message)
+
+        # ---------------------------------------------------------
+        # 2. Let the state process the message
+        # ---------------------------------------------------------
+
+        transition = current_state.handle(
+            self.context,
+            message,
+        )
+
+        # ---------------------------------------------------------
+        # 3. Move to next state
+        # ---------------------------------------------------------
 
         if transition.next_state is not None:
             self.context.current_state = transition.next_state
 
+        # ---------------------------------------------------------
+        # 4. Apply Context updates
+        # ---------------------------------------------------------
+
         for key, value in transition.context_updates.items():
-            # Dataclass fields (for example ``unrecognized_count``) belong on
-            # Context itself. Journey-specific values are session memory: the
-            # product flow publishes ``search_query`` and ``search_offset``
-            # here, and navigation reads them back from ``session_data``.
+
+            # Normal Context dataclass field
             if key in self.context.__dataclass_fields__:
-                setattr(self.context, key, value)
+                setattr(
+                    self.context,
+                    key,
+                    value,
+                )
+
+            # Journey-specific temporary data
             else:
                 self.context.session_data[key] = value
 
+        # ---------------------------------------------------------
+        # 5. Customer interaction starts / refreshes
+        #    the WhatsApp customer-service window.
+        # ---------------------------------------------------------
+
+        self._record_customer_activity()
+
+        # ---------------------------------------------------------
+        # 6. Return complete Transition
+        #
+        # The handler can use:
+        # - reply_text
+        # - metadata
+        # - next_state
+        # ---------------------------------------------------------
+
         return transition
+
+    def _record_customer_activity(self) -> None:
+        """Record the time of the customer's latest interaction.
+
+        This is intentionally kept simple here.
+
+        The separate window engine will later decide whether the
+        24-hour messaging window is still valid.
+        """
+
+        now = datetime.now(timezone.utc).isoformat()
+
+        self.context.whatsapp_window_started_at = now
