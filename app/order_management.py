@@ -124,7 +124,6 @@ async def process_order_event(context, transition: Transition) -> bool:
                 return True
 
             await db.commit()
-
             # Confirmation is durable before Sheets is attempted. Export
             # failures are recorded and retried through the admin endpoint.
             if event_name == "order_confirmed":
@@ -136,3 +135,44 @@ async def process_order_event(context, transition: Transition) -> bool:
     except Exception:
         log.exception("failed to persist order event=%s", event.get("event"))
         return False
+
+
+async def retry_deferred_order(context) -> bool:
+    """Re-attempt persistence of an order whose confirmation_pending write
+    was deferred (e.g. the database was temporarily unreachable).
+
+    Returns True when the pending order now exists in the database and the
+    context was updated with its id / checkout_key.
+    """
+    if not getattr(context, "order_persist_deferred", False):
+        return True
+    if not context.customer_phone or not context.order_product:
+        return False
+
+    transition = Transition(
+        None,
+        "",
+        {},
+        metadata={"order_event": {
+            "event": "confirmation_pending",
+            "pending_at": context.confirmation_pending_at
+            or datetime.now(timezone.utc).isoformat(),
+        }},
+    )
+
+    try:
+        ok = await process_order_event(context, transition)
+    except Exception:
+        log.exception("deferred order retry failed user=%s", context.customer_phone)
+        return False
+
+    if not ok:
+        return False
+
+    context.order_persist_deferred = False
+    if "persistence" in (context.order_needs_review or []):
+        context.order_needs_review = [
+            f for f in context.order_needs_review if f != "persistence"
+        ]
+    log.info("deferred order persisted user=%s order_id=%s", context.customer_phone, context.order_id)
+    return True

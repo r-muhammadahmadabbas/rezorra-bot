@@ -208,6 +208,134 @@ def test_confirmation_state_matches_native_button_tap_ids():
     assert cancelled.metadata["order_event"]["event"] == "order_cancelled"
 
 
+# ---------------------------------------------------------------------
+# Graceful DB-failure deferral (handlers_bot)
+# ---------------------------------------------------------------------
+
+import json
+import uuid as _uuid
+
+from app.conversation.states.handoff import HandoffState
+from app.handlers_bot import handle
+from app.schemas import IncomingMessage
+from app.senders.mock import MockSender
+
+
+def _hr_msg(user_id: str, text: str) -> IncomingMessage:
+    return IncomingMessage(
+        user_id=user_id,
+        message_id=f"wamid.{_uuid.uuid4()}",
+        type="text",
+        timestamp=0,
+        text=text,
+    )
+
+
+def _hr_tap(user_id: str, reply_id: str) -> IncomingMessage:
+    return IncomingMessage(
+        user_id=user_id,
+        message_id=f"wamid.{_uuid.uuid4()}",
+        type="list",
+        timestamp=0,
+        reply_id=reply_id,
+        reply_title=reply_id,
+    )
+
+
+def _drive_to_confirmation_pending(user_id: str, sender: MockSender, monkeypatch):
+    """Run one full guided flow through the handler so the last transition
+    is a confirmation_pending the caller can make fail."""
+    async def _fail(_ctx, transition) -> bool:
+        event = (transition.metadata or {}).get("order_event") or {}
+        if event.get("event") == "confirmation_pending":
+            return False
+        return True  # mimic production: only order events touch the DB
+    monkeypatch.setattr("app.handlers_bot.process_order_event", _fail)
+
+    ctx = Context(current_state=OrderProductState(), customer_phone=user_id)
+    monkeypatch.setattr("app.conversation.session_store._sessions", {user_id: ctx})
+
+    run(handle(_hr_msg(user_id, "Blue Embroidered Kurti"), sender))
+    options: dict = ctx.session_data["order_product_options"]
+    run(handle(_hr_tap(user_id, next(iter(options))), sender))
+    run(handle(_hr_msg(user_id, "Ali Raza"), sender))
+    run(handle(_hr_msg(user_id, "House 54, street 74, G-7"), sender))
+    return ctx
+
+
+def test_confirmation_pending_failure_is_graceful(monkeypatch):
+    """DB down on the COD-summary step: customer still sees summary+buttons,
+    the order is flagged deferred for retry, and there is NO hard handoff."""
+    user_id = "923335886760"
+    sender = MockSender()
+    ctx = _drive_to_confirmation_pending(user_id, sender, monkeypatch)
+
+    assert isinstance(ctx.current_state, OrderConfirmationState)
+    assert ctx.order_status == "pending"
+    assert ctx.order_persist_deferred is True
+    assert "persistence" in (ctx.order_needs_review or [])
+
+    last = sender.sent[-1]
+    assert last["kind"] == "buttons"
+    assert "COD Order Summary" in last["body"]
+    assert "saving your order details" in last["body"].lower()
+    ids = [b.id for b in last["buttons"]]
+    assert ids == ["confirm_order", "cancel_order", "main_menu"]
+
+
+def test_terminal_order_confirmed_failure_still_hands_off(monkeypatch):
+    """DB down on a TERMINAL confirmed event: never fake success, hard handoff."""
+    async def _fail(_ctx, _transition) -> bool:
+        return False
+    monkeypatch.setattr("app.handlers_bot.process_order_event", _fail)
+
+    user_id = "923009997777"
+    ctx = Context(
+        current_state=OrderConfirmationState(),
+        customer_phone=user_id,
+        order_status="pending",
+    )
+    monkeypatch.setattr("app.conversation.session_store._sessions", {user_id: ctx})
+    sender = MockSender()
+
+    run(handle(_hr_tap(user_id, "confirm_order"), sender))
+
+    assert isinstance(ctx.current_state, HandoffState)
+    assert ctx.order_persist_deferred is False
+    assert ctx.order_status == "pending"  # snapshot restored, not confirmed
+    last = sender.sent[-1]
+    assert "needs assistance" in last["body"]
+
+
+def test_deferred_order_is_retried_after_recovery(monkeypatch):
+    """Once the DB is reachable the scheduler re-persists a deferred order
+    and clears the flag + persistence review tag."""
+    from app.order_management import retry_deferred_order
+
+    async def _ok(ctx, _transition) -> bool:
+        ctx.order_id = "order-123"
+        ctx.order_checkout_key = "ck-123"
+        return True
+    monkeypatch.setattr("app.order_management.process_order_event", _ok)
+
+    ctx = Context(
+        current_state=OrderConfirmationState(),
+        customer_phone="923009996666",
+        order_status="pending",
+        order_persist_deferred=True,
+        order_needs_review=["persistence"],
+        order_product="Blue Kurti",
+        order_name="Ali Raza",
+        order_address="House 54, street 74, G-7",
+    )
+
+    assert run(retry_deferred_order(ctx)) is True
+    assert ctx.order_persist_deferred is False
+    assert "persistence" not in (ctx.order_needs_review or [])
+    assert ctx.order_id == "order-123"
+
+
+
 def test_admin_token_fails_closed(monkeypatch):
     monkeypatch.delenv("ADMIN_API_TOKEN", raising=False)
     with pytest.raises(HTTPException) as missing:

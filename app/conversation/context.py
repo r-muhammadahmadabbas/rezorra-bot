@@ -55,6 +55,11 @@ class Context:
     # the human verifying the COD order fixes these in one glance.
     order_needs_review: list[str] = field(default_factory=list)
 
+    # True when a confirmation_pending order could not be written to the
+    # database (e.g. DB down). The customer still gets the COD summary; the
+    # write is deferred and retried so a human can reconcile it later.
+    order_persist_deferred: bool = False
+
     # Per-field retry ladders (product is search-select, so only name/address
     # use attempts). Reset to 0 whenever the field is completed.
     order_name_attempts: int = 0
