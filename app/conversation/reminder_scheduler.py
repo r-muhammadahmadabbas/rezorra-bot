@@ -25,6 +25,7 @@ from app.conversation import reminder_runner
 from app.conversation import session_store
 from app.db.engine import get_session_factory
 from app.db.services import get_due_pending_orders, mark_reminder_sent
+from app.order_management import retry_deferred_order
 from app.senders import get_sender
 from app.senders.base import Button, Sender
 
@@ -45,12 +46,31 @@ CHECK_INTERVAL_SECONDS = 60
 # Process due reminders
 # =============================================================
 
+async def retry_deferred_orders() -> int:
+    """Re-attempt persistence for sessions that deferred a confirmation_pending
+    write while the database was temporarily unreachable.
+
+    Runs on the scheduler cadence so orders self-heal once the database is
+    back, instead of silently staying unsaved.
+    """
+    retried = 0
+    for context in session_store.get_all().values():
+        if not getattr(context, "order_persist_deferred", False):
+            continue
+        if await retry_deferred_order(context):
+            retried += 1
+    if retried:
+        log.info("persisted %s deferred orders", retried)
+    return retried
+
+
 async def process_due_reminders(sender: Sender | None = None) -> list[dict]:
     """
     Send all due reminders, marking each only after Sender succeeds.
     """
 
     sender = sender or get_sender()
+    await retry_deferred_orders()
     factory = get_session_factory()
     if factory is not None:
         return await _process_database_reminders(sender, factory)
