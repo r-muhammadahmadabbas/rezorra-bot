@@ -1,20 +1,25 @@
 """Guided order flow: product selection state.
 
-Dev 3 owns the conversation flow.
+Dev 1 (Muhammad Ahmad Abbas) owns the WhatsApp-native order capture.
 
-This state:
-1. Receives the product the customer wants.
-2. Stores it in Context.
-3. Starts the guided order journey.
-4. Moves the customer to OrderNameState.
-5. Supports Back / Main Menu navigation.
+Flow (finalized design):
+    Main Menu ("Place an order") ──► OrderProductState
+        Customer types a product description
+            ├─ Search matches → native list of matching products → tap one
+            ├─ No matches ────────► gentle re-prompt (non-catalog fallback
+            │                       is deferred until the PM spec lands)
+            └─ Back / Main Menu ──► MainMenuState
+
+The product step reuses the existing search stack (data.search_products), so
+the customer sees the same relevant products they already know from discovery,
+and selects simply by tapping a native WhatsApp list row.
 """
-
 from __future__ import annotations
 
+from app import data
 from app.conversation.state import State
 from app.conversation.transition import Transition
-
+from app.conversation.validation import log_validation_failure
 
 MAIN_MENU_TRIGGERS = {
     "menu",
@@ -25,9 +30,21 @@ MAIN_MENU_TRIGGERS = {
     "0",
 }
 
+# WhatsApp list messages support up to 10 rows; show the top matches.
+SEARCH_LIMIT = 5
+
+
+def _option_key(product) -> str:
+    """Stable row id for a product offered in the selection list."""
+    return product.id or product.name
+
+
+def _option_name_key(product) -> str:
+    return str(product.name).strip().lower()
+
 
 class OrderProductState(State):
-    """Collect the product the customer wants to order."""
+    """Collect the product the customer wants to order (search → tap)."""
 
     def handle(self, context, message: str) -> Transition:
         text = str(message).strip()
@@ -49,82 +66,136 @@ class OrderProductState(State):
             )
 
         # ---------------------------------------------------------
-        # Empty input
+        # Empty input → gentle re-prompt (never counts, never advances)
         # ---------------------------------------------------------
 
         if not text:
-            return Transition(
-                None,
-                "Please tell me which product you would like to order.",
-                {
-                    "unrecognized_count": context.unrecognized_count + 1,
-                },
-                metadata={
-                    "interactive": {
-                        "type": "buttons",
-                        "body": "Which product would you like to order?",
-                        "buttons": [
-                            {
-                                "id": "main_menu",
-                                "title": "Main Menu",
-                            }
-                        ],
-                    }
-                },
-            )
+            return _ask_product()
 
         # ---------------------------------------------------------
-        # Basic validation: reject accidental one-character taps and payloads
-        # too large to be a meaningful product selection.
-        if len(text) < 2 or len(text) > 200:
-            return Transition(
-                None,
-                "Please enter a valid product name (2 to 200 characters).",
-                {"unrecognized_count": context.unrecognized_count + 1},
-                metadata={"interactive": {
-                    "type": "buttons",
-                    "body": "Which product would you like to order?",
-                    "buttons": [{"id": "main_menu", "title": "Main Menu"}],
-                }},
-            )
-
-        # Save selected product
+        # Tap on a product we offered → save it, move to name step
         # ---------------------------------------------------------
 
-        context.order_product = text
-        context.selected_product = text
-        context.unrecognized_count = 0
+        options = context.session_data.get("order_product_options") or {}
+        for key, name in options.items():
+            if text == key or text_lower == _option_name_key(name):
+                return _accept_product(
+                    context,
+                    product_name=name,
+                    selected_id=text,
+                )
 
         # ---------------------------------------------------------
-        # Move to customer-name state
+        # Anything else → reuse the existing search stack
         # ---------------------------------------------------------
 
-        from app.conversation.states.order_name import OrderNameState
-
-        return Transition(
-            OrderNameState(),
-            (
-                f"Great! You selected *{text}*. 🛍️\n\n"
-                "Please enter your name for the order."
-            ),
-            {
-                "order_product": text,
-                "selected_product": text,
-                "order_id": None,
-                "order_checkout_key": None,
-                "order_status": None,
-                "unrecognized_count": 0,
-            },
-            metadata={
-                "interactive": {
-                    "type": "buttons",
-                    "body": "Please enter your name for the order.",
-                    "buttons": [
-                        {
-                            "id": "main_menu",
-                            "title": "Main Menu",
-                        }
-                    ],
-                }
-            },
+        results = data.search_products(
+            text,
+            offset=0,
+            limit=SEARCH_LIMIT,
         )
+
+        if results:
+            return _offer_matches(context, results)
+
+        log_validation_failure(
+            "product", text, "no_search_match", context.customer_phone
+        )
+        return _no_match(text)
+
+
+# -------------------------------------------------------------------
+# Helpers
+# -------------------------------------------------------------------
+
+def _ask_product() -> Transition:
+    """Re-ask the single product question (gentle, no counting)."""
+    body = "Which product would you like to order? 🛍️"
+    return Transition(
+        None,
+        body,
+        {"unrecognized_count": 0},
+        metadata={"interactive": {
+            "type": "buttons",
+            "body": body,
+            "buttons": [{"id": "main_menu", "title": "Main Menu"}],
+        }},
+    )
+
+
+def _offer_matches(context, results) -> Transition:
+    """Store the candidates and show a native list to select one from."""
+    options = {}
+    rows = []
+    for product in results:
+        key = _option_key(product)
+        options[key] = product.name
+        rows.append({
+            "id": key,
+            "title": str(product.name)[:24],
+            "description": f"Rs. {int(product.price)}",
+        })
+
+    body = (
+        "Here are matching products — tap the one you'd like to order 👇"
+    )
+    return Transition(
+        None,
+        body,
+        {
+            "unrecognized_count": 0,
+            "order_product_options": options,
+        },
+        metadata={"interactive": {
+            "type": "list",
+            "body": body,
+            "button_label": "Select",
+            "rows": rows,
+        }},
+    )
+
+
+def _no_match(query: str) -> Transition:
+    """No catalog match → re-prompt (fallback for non-catalog items is
+    deferred until the PM spec, so we never invent a product or hand off)."""
+    body = (
+        f"I couldn't find a product matching *\"{query}\"*. 🤔\n\n"
+        "Try describing it differently, for example:\n"
+        "\"lawn suit\", \"cotton shirt\", \"embroidered kurti\""
+    )
+    return Transition(
+        None,
+        body,
+        {"unrecognized_count": 0},
+        metadata={"interactive": {
+            "type": "buttons",
+            "body": f"No results for \"{query}\". Try a different name.",
+            "buttons": [{"id": "main_menu", "title": "Main Menu"}],
+        }},
+    )
+
+
+def _accept_product(context, product_name: str, selected_id: str) -> Transition:
+    """Tap accepted → store the canonical catalog name, reset the form."""
+    from app.conversation.states.order_name import OrderNameState
+
+    return Transition(
+        OrderNameState(),
+        f"Great! You selected *{product_name}*. 🛍️\n\n"
+        "Please enter your name for the order.",
+        {
+            "order_product": product_name,
+            "selected_product": product_name,
+            "order_product_options": None,
+            # Fresh form: reset per-field ladders and review flags.
+            "order_name_attempts": 0,
+            "order_address_attempts": 0,
+            "order_needs_review": [],
+            "unrecognized_count": 0,
+        },
+        metadata={"interactive": {
+            "type": "buttons",
+            "body": "Please enter your name for the order.",
+            "buttons": [{"id": "main_menu", "title": "Main Menu"}],
+        }},
+    )
