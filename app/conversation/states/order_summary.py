@@ -50,6 +50,7 @@ BACK_TRIGGERS = {
 CONFIRM_TRIGGERS = {
     "confirm",
     "confirm order",
+    "confirm_order",
     "yes",
     "haan",
     "han",

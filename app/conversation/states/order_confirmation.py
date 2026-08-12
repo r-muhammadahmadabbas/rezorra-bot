@@ -29,6 +29,7 @@ MAIN_MENU_TRIGGERS = {
 CONFIRM_TRIGGERS = {
     "confirm",
     "confirm order",
+    "confirm_order",
     "yes",
     "yes please",
     "haan",
@@ -41,6 +42,7 @@ CONFIRM_TRIGGERS = {
 CANCEL_TRIGGERS = {
     "cancel",
     "cancel order",
+    "cancel_order",
     "no",
     "no thanks",
     "nahi",
@@ -169,6 +171,7 @@ class OrderConfirmationState(State):
                 "order_event": {
                     "event": "order_confirmed",
                     "confirmed_at": now,
+                    "needs_review": list(context.order_needs_review or []),
                 },
             },
         )
