@@ -56,7 +56,7 @@ def check_reminder(context) -> dict | None:
     # Order must still be pending confirmation
     # ---------------------------------------------------------
 
-    if context.order_status != "pending_confirmation":
+    if context.order_status != "pending":
         return None
 
     # ---------------------------------------------------------
@@ -94,10 +94,7 @@ def check_reminder(context) -> dict | None:
 
     if (
         elapsed >= REMINDER_2_HOURS
-        and not context.session_data.get(
-            "reminder_2h_sent",
-            False,
-        )
+        and not context.reminder_2h_sent
     ):
         return {
             "type": "order_confirmation_reminder",
@@ -116,10 +113,7 @@ def check_reminder(context) -> dict | None:
 
     if (
         elapsed >= REMINDER_20_HOURS
-        and not context.session_data.get(
-            "reminder_20h_sent",
-            False,
-        )
+        and not context.reminder_20h_sent
     ):
         return {
             "type": "order_confirmation_reminder",
@@ -171,15 +165,15 @@ def mark_reminder_sent(
     """
     Mark a reminder as sent.
 
-    The flags are stored inside session_data because reminder
-    tracking is journey-specific session information.
+    The flags are first-class Context fields and are kept consistent with
+    order-confirmation transitions.
     """
 
     if reminder_type == "2h":
-        context.session_data["reminder_2h_sent"] = True
+        context.reminder_2h_sent = True
 
     elif reminder_type == "20h":
-        context.session_data["reminder_20h_sent"] = True
+        context.reminder_20h_sent = True
 
 
 # =============================================================

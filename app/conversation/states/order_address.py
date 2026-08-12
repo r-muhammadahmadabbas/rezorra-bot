@@ -21,6 +21,8 @@ This state:
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from app.conversation.state import State
 from app.conversation.transition import Transition
 
@@ -86,6 +88,18 @@ class OrderAddressState(State):
             )
 
         # ---------------------------------------------------------
+        if len(text) < 10 or len(text) > 500:
+            return Transition(
+                None,
+                "Please enter a complete delivery address (10 to 500 characters).",
+                {"unrecognized_count": context.unrecognized_count + 1},
+                metadata={"interactive": {
+                    "type": "buttons",
+                    "body": "Please enter your complete delivery address.",
+                    "buttons": [{"id": "main_menu", "title": "Main Menu"}],
+                }},
+            )
+
         # Save delivery address
         # ---------------------------------------------------------
 
@@ -96,28 +110,42 @@ class OrderAddressState(State):
         # Move to Order Summary
         # ---------------------------------------------------------
 
-        from app.conversation.states.order_summary import OrderSummaryState
+        from app.conversation.states.order_confirmation import OrderConfirmationState
+
+        now = datetime.now(timezone.utc).isoformat()
+        product = context.order_product or "Not provided"
+        name = context.order_name or context.customer_name or "Not provided"
+        summary = (
+            "🛒 *COD Order Summary*\n\n"
+            f"*Product:* {product}\n"
+            f"*Name:* {name}\n"
+            f"*Delivery Address:* {text}\n"
+            "*Payment:* Cash on Delivery\n\n"
+            "Are these details correct?"
+        )
 
         return Transition(
-            OrderSummaryState(),
-            (
-                "Thanks! Your delivery address has been saved. 📦\n\n"
-                "Let me show you your order summary."
-            ),
+            OrderConfirmationState(),
+            summary,
             {
                 "order_address": text,
+                "order_status": "pending",
+                "confirmation_pending_at": now,
+                "whatsapp_window_started_at": now,
+                "reminder_2h_sent": False,
+                "reminder_20h_sent": False,
                 "unrecognized_count": 0,
             },
             metadata={
                 "interactive": {
                     "type": "buttons",
-                    "body": "Preparing your order summary...",
+                    "body": summary,
                     "buttons": [
-                        {
-                            "id": "main_menu",
-                            "title": "Main Menu",
-                        }
+                        {"id": "confirm_order", "title": "Yes, Confirm"},
+                        {"id": "cancel_order", "title": "No, Cancel"},
+                        {"id": "main_menu", "title": "Main Menu"},
                     ],
-                }
+                },
+                "order_event": {"event": "confirmation_pending", "pending_at": now},
             },
         )

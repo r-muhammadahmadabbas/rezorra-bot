@@ -48,6 +48,8 @@ class Context:
     order_name: str | None = None
     order_address: str | None = None
     order_status: str | None = None
+    order_id: str | None = None
+    order_checkout_key: str | None = None
 
     # -------------------------------------------------------------
     # WhatsApp messaging window
