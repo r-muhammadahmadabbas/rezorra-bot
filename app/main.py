@@ -20,6 +20,7 @@ import asyncio
 from fastapi import BackgroundTasks, FastAPI, Request, Response
 
 from app import data
+from app.admin_orders import router as admin_orders_router
 from app.catalog import load_catalog
 from app.config import settings
 from app.dedupe import seen_messages
@@ -100,6 +101,7 @@ app = FastAPI(
     title="Rezorra WhatsApp Bot",
     lifespan=lifespan,
 )
+app.include_router(admin_orders_router)
 
 
 # =============================================================
