@@ -98,18 +98,25 @@ def test_guided_flow_validates_and_immediately_shows_cod_summary():
     engine = StateMachineEngine(context)
 
     invalid_product = engine.process_message("x")
-    assert "valid product" in invalid_product.reply_text.lower()
+    assert "couldn't find a product matching" in invalid_product.reply_text.lower()
     assert isinstance(context.current_state, OrderProductState)
 
-    engine.process_message("Blue Embroidered Kurti")
+    # Product step is search → tap: type the query, then tap a result row.
+    search = engine.process_message("Blue Embroidered Kurti")
+    assert "matching products" in search.reply_text.lower()
+    assert isinstance(context.current_state, OrderProductState)
+    options: dict = context.session_data["order_product_options"]
+    assert options
+    engine.process_message(next(iter(options)))
     assert isinstance(context.current_state, OrderNameState)
+
     invalid_name = engine.process_message("12345")
-    assert "valid customer name" in invalid_name.reply_text.lower()
+    assert "doesn't look like a name" in invalid_name.reply_text.lower()
 
     engine.process_message("Abdullah Usman")
     assert isinstance(context.current_state, OrderAddressState)
     invalid_address = engine.process_message("Lahore")
-    assert "complete delivery address" in invalid_address.reply_text.lower()
+    assert "doesn't look like a complete address" in invalid_address.reply_text.lower()
 
     summary = engine.process_message("House 12, Street 5, Johar Town, Lahore")
     assert isinstance(context.current_state, OrderConfirmationState)
@@ -119,6 +126,86 @@ def test_guided_flow_validates_and_immediately_shows_cod_summary():
     assert [button["id"] for button in summary.metadata["interactive"]["buttons"]] == [
         "confirm_order", "cancel_order", "main_menu"
     ]
+
+
+def test_name_ladder_confirmation_echo_flags_bad_value():
+    context = Context(current_state=OrderNameState(), customer_phone="923009998887")
+    engine = StateMachineEngine(context)
+
+    # First invalid → re-ask (attempts = 1)
+    first = engine.process_message("12345")
+    assert context.order_name_attempts == 1
+    assert first.next_state is None
+
+    # Second distinct invalid → echo prompt, still not blocked/handoff
+    echo = engine.process_message("a1b2")
+    assert "Is your name" in echo.reply_text
+    assert context.order_name_attempts == 2
+    assert isinstance(context.current_state, OrderNameState)
+
+    # Customer says "yes" to the echoed (questionable) value → accept w/ flag
+    confirm = engine.process_message("yes")
+    assert isinstance(context.current_state, OrderAddressState)
+    assert context.order_name == "a1b2"
+    assert "name" in (context.order_needs_review or [])
+
+    # Retry path: echoing "no" re-asks once and a valid name is clean
+    context2 = Context(current_state=OrderNameState(), customer_phone="923009998888")
+    engine2 = StateMachineEngine(context2)
+    engine2.process_message("12345")
+    engine2.process_message("77x")
+    retype = engine2.process_message("no")
+    assert "name again" in retype.reply_text.lower()
+    ok = engine2.process_message("Ali Raza")
+    assert isinstance(context2.current_state, OrderAddressState)
+    assert context2.order_name == "Ali Raza"
+    assert "name" not in (context2.order_needs_review or [])
+
+
+def test_address_ladder_caps_to_review_flag():
+    context = Context(current_state=OrderAddressState(), customer_phone="923009991111")
+    engine = StateMachineEngine(context)
+
+    first = engine.process_message("Lahore")
+    assert context.order_address_attempts == 1
+    assert first.next_state is None
+    assert "house/plot" in first.reply_text.lower()
+
+    second = engine.process_message("abc")
+    assert context.order_address_attempts == 2
+    assert "house/plot" in second.reply_text.lower()
+
+    third = engine.process_message("xyz")  # still bad → cap accept-with-flag
+    assert isinstance(context.current_state, OrderConfirmationState)
+    assert context.order_address == "xyz"
+    assert "address" in (context.order_needs_review or [])
+    assert third.metadata["order_event"]["needs_review"] == ["address"]
+
+
+def test_confirmation_state_matches_native_button_tap_ids():
+    """WhatsApp tap ids are underscores: confirm_order / cancel_order / main_menu."""
+    context = Context(
+        current_state=OrderConfirmationState(),
+        customer_phone="923009998888",
+        order_status="pending",
+    )
+    engine = StateMachineEngine(context)
+
+    confirmed = engine.process_message("confirm_order")
+    assert context.order_status == "confirmed"
+    assert confirmed.metadata["order_event"]["event"] == "order_confirmed"
+    assert context.order_needs_review == []
+
+    context2 = Context(
+        current_state=OrderConfirmationState(),
+        customer_phone="923009998889",
+        order_status="pending",
+    )
+    engine2 = StateMachineEngine(context2)
+
+    cancelled = engine2.process_message("cancel_order")
+    assert context2.order_status == "cancelled"
+    assert cancelled.metadata["order_event"]["event"] == "order_cancelled"
 
 
 def test_admin_token_fails_closed(monkeypatch):

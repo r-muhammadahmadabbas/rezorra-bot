@@ -51,6 +51,15 @@ class Context:
     order_id: str | None = None
     order_checkout_key: str | None = None
 
+    # Fields the bot could not validate but accepted (never blocked):
+    # the human verifying the COD order fixes these in one glance.
+    order_needs_review: list[str] = field(default_factory=list)
+
+    # Per-field retry ladders (product is search-select, so only name/address
+    # use attempts). Reset to 0 whenever the field is completed.
+    order_name_attempts: int = 0
+    order_address_attempts: int = 0
+
     # -------------------------------------------------------------
     # WhatsApp messaging window
     # -------------------------------------------------------------
