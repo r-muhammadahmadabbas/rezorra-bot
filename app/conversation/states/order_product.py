@@ -74,6 +74,20 @@ class OrderProductState(State):
             )
 
         # ---------------------------------------------------------
+        # Basic validation: reject accidental one-character taps and payloads
+        # too large to be a meaningful product selection.
+        if len(text) < 2 or len(text) > 200:
+            return Transition(
+                None,
+                "Please enter a valid product name (2 to 200 characters).",
+                {"unrecognized_count": context.unrecognized_count + 1},
+                metadata={"interactive": {
+                    "type": "buttons",
+                    "body": "Which product would you like to order?",
+                    "buttons": [{"id": "main_menu", "title": "Main Menu"}],
+                }},
+            )
+
         # Save selected product
         # ---------------------------------------------------------
 
@@ -96,6 +110,9 @@ class OrderProductState(State):
             {
                 "order_product": text,
                 "selected_product": text,
+                "order_id": None,
+                "order_checkout_key": None,
+                "order_status": None,
                 "unrecognized_count": 0,
             },
             metadata={

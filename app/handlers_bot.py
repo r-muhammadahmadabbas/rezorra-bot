@@ -21,6 +21,7 @@ from app.conversation.transition import Transition
 from app.router import on_message_received
 from app.schemas import IncomingMessage
 from app.senders.base import Button, Row, Sender
+from app.order_management import process_order_event, record_customer_activity
 
 log = logging.getLogger("rezorra.bot")
 
@@ -365,6 +366,15 @@ async def handle(
     # --------------------------------------------------------------
 
     before = ctx.current_state.name
+    order_snapshot = {
+        key: getattr(ctx, key)
+        for key in (
+            "order_status",
+            "confirmation_pending_at",
+            "reminder_2h_sent",
+            "reminder_20h_sent",
+        )
+    }
 
     transition = StateMachineEngine(
         ctx
@@ -378,6 +388,29 @@ async def handle(
         before,
         after,
     )
+
+    # Persist customer activity and any order lifecycle event in the async
+    # integration layer. A configured-DB failure must never result in a false
+    # "order confirmed" reply.
+    try:
+        await record_customer_activity(ctx)
+    except Exception:
+        log.exception("failed to persist customer activity user=%s", msg.user_id)
+
+    if not await process_order_event(ctx, transition):
+        for key, value in order_snapshot.items():
+            setattr(ctx, key, value)
+        ctx.current_state = HandoffState()
+        transition = Transition(
+            HandoffState(),
+            "We could not safely save your order right now. A team member will continue here shortly.",
+            {"unrecognized_count": 0},
+            metadata={"interactive": {
+                "type": "buttons",
+                "body": "Your order needs assistance from our team.",
+                "buttons": [{"id": "main_menu", "title": "Main Menu"}],
+            }},
+        )
 
     # --------------------------------------------------------------
     # Send State Machine response

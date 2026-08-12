@@ -161,3 +161,29 @@ See **INTEGRATION.md** for how the three teammates' codebases were merged.
 - Text, button-reply and list-reply messages all normalise and route
 - Duplicate `message_id` is processed once
 - Delivery/read status callbacks are ignored, not replied to
+
+## Week 3 order management
+
+The guided COD flow persists customers, orders, reminder timestamps and export
+state when `DATABASE_URL` is configured and the migration
+`db/migrations/20260812_week3_orders.sql` has been applied.
+
+Admin order queries require `X-Admin-Token` matching `ADMIN_API_TOKEN`:
+
+```text
+GET  /admin/orders?status=pending
+GET  /admin/orders/{order_id}
+POST /admin/orders/{order_id}/export
+```
+
+Confirmed orders are exported automatically when these variables are set:
+
+```text
+GOOGLE_SERVICE_ACCOUNT_FILE=/secure/path/service-account.json
+GOOGLE_SHEET_ID=...
+GOOGLE_SHEET_WORKSHEET=Confirmed Orders
+```
+
+Share the target Google Sheet with the service account email. Credential files
+must stay outside the repository. If export fails, order confirmation remains
+durable and the admin export endpoint can retry it.

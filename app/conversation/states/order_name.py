@@ -80,6 +80,25 @@ class OrderNameState(State):
             )
 
         # ---------------------------------------------------------
+        # Names may contain spaces, apostrophes, dots and hyphens, but not
+        # phone numbers, addresses or arbitrary payloads.
+        valid_name = (
+            2 <= len(text) <= 80
+            and any(char.isalpha() for char in text)
+            and all(char.isalpha() or char in " .'-" for char in text)
+        )
+        if not valid_name:
+            return Transition(
+                None,
+                "Please enter a valid customer name using letters only.",
+                {"unrecognized_count": context.unrecognized_count + 1},
+                metadata={"interactive": {
+                    "type": "buttons",
+                    "body": "Please enter the name for this order.",
+                    "buttons": [{"id": "main_menu", "title": "Main Menu"}],
+                }},
+            )
+
         # Save customer's name
         # ---------------------------------------------------------
 

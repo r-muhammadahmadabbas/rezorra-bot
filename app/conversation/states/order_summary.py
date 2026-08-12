@@ -177,7 +177,7 @@ class OrderSummaryState(State):
                 "Please confirm your order to continue."
             ),
             {
-                "order_status": "pending_confirmation",
+                "order_status": "pending",
                 "confirmation_pending_at": now,
                 "whatsapp_window_started_at": now,
                 "reminder_2h_sent": False,
