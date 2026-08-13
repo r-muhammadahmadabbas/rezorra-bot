@@ -9,11 +9,14 @@ Responsibilities:
 - Check pending-confirmation orders.
 - Check 2-hour reminder.
 - Check 20-hour reminder.
-- Check WhatsApp 24-hour window.
+- Ask CostRouter whether a reminder can be sent.
 - Prevent duplicate reminders.
 - Return reminder events for the connectivity/sender layer.
 
 This module does NOT send WhatsApp messages directly.
+
+The CostRouter makes the messaging decision.
+The Sender layer is responsible for actually sending the message.
 """
 
 from __future__ import annotations
@@ -21,8 +24,12 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from app.conversation import session_store
+from app.conversation.cost_router import (
+    RoutingStatus,
+    route_reminder,
+)
 from app.conversation.messaging_window import (
-    is_window_valid,
+    create_messaging_window,
 )
 
 
@@ -48,7 +55,7 @@ def check_reminder(context) -> dict | None:
     - there is no pending order
     - confirmation timestamp is missing
     - timestamp is invalid
-    - WhatsApp window is closed
+    - CostRouter does not allow the reminder
     - reminder has already been sent
     """
 
@@ -82,10 +89,29 @@ def check_reminder(context) -> dict | None:
     elapsed = now - pending_at
 
     # ---------------------------------------------------------
-    # WhatsApp messaging window
+    # Create the messaging window.
+    #
+    # The confirmation-pending time becomes the starting point
+    # for the 24-hour and 72-hour messaging windows.
     # ---------------------------------------------------------
 
-    if not is_window_valid(context, now):
+    messaging_window = create_messaging_window(
+        started_at=pending_at,
+    )
+
+    # ---------------------------------------------------------
+    # Cost Router
+    #
+    # The runner does not decide whether a reminder is allowed.
+    # CostRouter makes that decision.
+    # ---------------------------------------------------------
+
+    routing_decision = route_reminder(
+        messaging_window=messaging_window,
+        now=now,
+    )
+
+    if routing_decision.status != RoutingStatus.ALLOWED:
         return None
 
     # ---------------------------------------------------------
@@ -108,6 +134,9 @@ def check_reminder(context) -> dict | None:
                 "waiting for confirmation. Please confirm "
                 "your order to continue."
             ),
+            "route": routing_decision.route,
+            "routing_status": routing_decision.status.value,
+            "routing_reason": routing_decision.reason,
         }
 
     # ---------------------------------------------------------
@@ -130,6 +159,9 @@ def check_reminder(context) -> dict | None:
                 "confirmation. Please confirm your order "
                 "if you would like us to continue processing it."
             ),
+            "route": routing_decision.route,
+            "routing_status": routing_decision.status.value,
+            "routing_reason": routing_decision.reason,
         }
 
     return None
@@ -154,6 +186,7 @@ def check_all_reminders() -> list[dict]:
         reminder = check_reminder(context)
 
         if reminder is not None:
+            # The session-store key is the authoritative user ID.
             reminder["user_id"] = user_id
             reminders.append(reminder)
 
