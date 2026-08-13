@@ -11,3 +11,8 @@ rapidfuzz>=3.9,<4
 sentence-transformers>=5.0,<6
 numpy>=2.1,<3
 pytest>=8.3,<10
+
+# AI Fallback (Dev 4). Optional: bot works without this.
+# Add GROQ_API_KEY to .env to enable the real LLM fallback.
+# Without the key the bot uses the keyword classifier instead.
+groq>=0.11,<1

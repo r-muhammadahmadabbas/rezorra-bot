@@ -90,6 +90,23 @@ class Context:
     unrecognized_count: int = 0
 
     # -------------------------------------------------------------
+    # Chat history (Dev 4)
+    #
+    # A rolling transcript of the conversation.  Every customer
+    # message and every bot reply is appended here by the engine.
+    # Capped at 30 entries (15 full turns) to keep RAM usage flat.
+    #
+    # Shape of each entry:
+    #   {"role": "customer" | "bot", "text": str}
+    #
+    # Used by:
+    #   - LLM fallback  (gives the AI recent context)
+    #   - Human handoff (attaches the transcript to the agent view)
+    # -------------------------------------------------------------
+
+    chat_history: list = field(default_factory=list)
+
+    # -------------------------------------------------------------
     # Additional temporary/session information
     # -------------------------------------------------------------
 

@@ -161,6 +161,9 @@ def _handoff_with_context(context, failed_query: str | None = None) -> Transitio
     ── Lead's instruction ───────────────────────────────────────────────────
     'On handoff, pass the query + results into the agent view — that context
     is the whole point of the handoff.'
+
+    Also attaches the full chat_history transcript per Dev 4 Week 3 task:
+    'Attach the complete conversation history when handing the chat to a human.'
     ─────────────────────────────────────────────────────────────────────────
     """
     from app.conversation.states.handoff import HandoffState
@@ -176,6 +179,7 @@ def _handoff_with_context(context, failed_query: str | None = None) -> Transitio
             "handoff_context": {
                 "search_query": query,
                 "reason": "stuck_no_results" if failed_query else "escalation_keyword",
+                "chat_history": list(context.chat_history),
             },
         },
     )
