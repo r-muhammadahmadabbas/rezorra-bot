@@ -21,6 +21,7 @@ from app.conversation.transition import Transition
 from app.router import on_message_received
 from app.schemas import IncomingMessage
 from app.senders.base import Button, Row, Sender
+from app.order_management import process_order_event, record_customer_activity
 
 log = logging.getLogger("rezorra.bot")
 
@@ -42,6 +43,36 @@ def _interactive_payload(transition: Transition) -> dict | None:
         transition.metadata.get("interactive")
         if transition.metadata
         else None
+    )
+
+
+def _deferred_summary(transition: Transition) -> Transition:
+    """Re-issue a confirmation_pending transition with a small save note.
+
+    The COD summary + confirm/cancel buttons are preserved (this is Dev 1's
+    deliverable - the customer always sees their full order before deciding).
+    We only prepend an honest note that details are being saved, so the reply
+    never claims more than what was durably persisted.
+    """
+    note = (
+        "📝 Saving your order details - you can still review below.\n\n"
+        "If we can't confirm your order shortly, our team will reach out. "
+        "It will not be lost."
+    )
+    metadata = dict(transition.metadata or {})
+    interactive = metadata.get("interactive")
+    if isinstance(interactive, dict):
+        body = interactive.get("body")
+        if body and body not in note:
+            interactive = dict(interactive)
+            interactive["body"] = f"{note}\n\n{body}"
+            metadata["interactive"] = interactive
+
+    return Transition(
+        transition.next_state,
+        f"{note}\n\n{transition.reply_text}",
+        dict(transition.context_updates or {}),
+        metadata=metadata,
     )
 
 
@@ -365,6 +396,15 @@ async def handle(
     # --------------------------------------------------------------
 
     before = ctx.current_state.name
+    order_snapshot = {
+        key: getattr(ctx, key)
+        for key in (
+            "order_status",
+            "confirmation_pending_at",
+            "reminder_2h_sent",
+            "reminder_20h_sent",
+        )
+    }
 
     transition = StateMachineEngine(
         ctx
@@ -378,6 +418,63 @@ async def handle(
         before,
         after,
     )
+
+    # Persist customer activity and any order lifecycle event in the async
+    # integration layer. A configured-DB failure must never result in a false
+    # "order confirmed" reply.
+    try:
+        await record_customer_activity(ctx)
+    except Exception:
+        log.exception("failed to persist customer activity user=%s", msg.user_id)
+
+    if not await process_order_event(ctx, transition):
+        event = (transition.metadata or {}).get("order_event") or {}
+        event_name = event.get("event")
+
+        if event_name == "confirmation_pending":
+            # ------------------------------------------------------
+            # Graceful deferral: the customer just gave us a valid
+            # COD order and is entitled to the summary + confirmation
+            # buttons even if the database write is temporarily down.
+            # Mark the order for deferred persistence / human review
+            # instead of dumping the whole conversation into handoff.
+            # ------------------------------------------------------
+            ctx.order_persist_deferred = True
+
+            review = list(ctx.order_needs_review or [])
+            if "persistence" not in review:
+                review.append("persistence")
+            ctx.order_needs_review = review
+
+            log.error(
+                "deferred confirmation_pending user=%s (DB write failed; "
+                "order flagged for review/retry)",
+                msg.user_id,
+            )
+
+            # Keep the customer on the COD summary with confirm/cancel
+            # buttons. When they confirm, order_confirmed will be retried.
+            transition = _deferred_summary(transition)
+
+        else:
+            # ------------------------------------------------------
+            # Hard fail-closed: a terminal event (confirmed/cancelled)
+            # must never be shown to the customer unless it was
+            # durably persisted. Hand off to a human instead.
+            # ------------------------------------------------------
+            for key, value in order_snapshot.items():
+                setattr(ctx, key, value)
+            ctx.current_state = HandoffState()
+            transition = Transition(
+                HandoffState(),
+                "We could not safely save your order right now. A team member will continue here shortly.",
+                {"unrecognized_count": 0},
+                metadata={"interactive": {
+                    "type": "buttons",
+                    "body": "Your order needs assistance from our team.",
+                    "buttons": [{"id": "main_menu", "title": "Main Menu"}],
+                }},
+            )
 
     # --------------------------------------------------------------
     # Send State Machine response

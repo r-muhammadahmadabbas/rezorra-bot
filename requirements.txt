@@ -16,3 +16,6 @@ pytest>=8.3,<10
 # Add GROQ_API_KEY to .env to enable the real LLM fallback.
 # Without the key the bot uses the keyword classifier instead.
 groq>=0.11,<1
+
+# Confirmed-order export (Dev 2). Credentials stay outside the repository.
+gspread>=6.1,<7

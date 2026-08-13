@@ -114,4 +114,5 @@ class StateMachineEngine:
 
         now = datetime.now(timezone.utc).isoformat()
 
+        self.context.last_customer_message_at = now
         self.context.whatsapp_window_started_at = now
