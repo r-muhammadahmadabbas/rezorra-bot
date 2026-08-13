@@ -9,7 +9,9 @@ Flow:
                 └─ LLM returns [HANDOFF] ──► route to HandoffState with transcript
 
 Provider: Groq  (https://console.groq.com)
-Model:    Qwen 2.5 72B Instruct
+Model:    llama-3.3-70b-versatile by default (override with GROQ_MODEL in
+          .env); falls back to qwen/qwen3.6-27b then llama-3.1-8b-instant
+          when a key lacks access to the primary model.
 
 The system prompt is intentionally strict: the LLM must never fabricate
 answers for handoff-only topics (tracking, warranty, courier, payment).
@@ -67,7 +69,16 @@ IMPORTANT:
 - Respond in the same language the customer used (English or Roman Urdu).
 """
 
-_MODEL = "qwen2.5-72b-instruct"
+# Primary model. llama-3.3-70b-versatile is the default because it answers
+# without reasoning noise (qwen3.6-27b prefixes every reply with a
+# "thinking" block that would leak into customer messages).
+_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+
+# Walked in order when the primary model is unavailable on the API key.
+_MODEL_FALLBACKS = (
+    "qwen/qwen3.6-27b",
+    "llama-3.1-8b-instant",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -111,12 +122,25 @@ def ask_llm(query: str, history: list | None = None) -> str:
 
         messages.append({"role": "user", "content": query})
 
-        response = client.chat.completions.create(
-            model=_MODEL,
-            messages=messages,
-            max_tokens=256,
-            temperature=0.3,
-        )
+        # Try the configured model, then known-good fallbacks. A key may
+        # not have access to every model (404), so we walk the chain.
+        response = None
+        last_error: Exception | None = None
+        for model in (_MODEL, *_MODEL_FALLBACKS):
+            try:
+                response = client.chat.completions.create(
+                    model=model,
+                    messages=messages,
+                    max_tokens=256,
+                    temperature=0.3,
+                )
+                break
+            except Exception as exc:  # model not found, quota, transient
+                last_error = exc
+                continue
+
+        if response is None:
+            raise RuntimeError("all Groq models failed") from last_error
 
         return response.choices[0].message.content.strip()
 

@@ -165,7 +165,10 @@ class TestTapProcessing:
         text = wa.sent[0]["text"]
         assert "Connecting you to a team member" in text
 
-    def test_unknown_tap_does_not_crash(self):
+    def test_unknown_tap_does_not_crash(self, monkeypatch):
+        # Deterministic: force the AI fallback to "can't help" so the
+        # Dev 3 stuck-retry ladder is exercised regardless of GROQ_API_KEY.
+        monkeypatch.setattr("app.llm_fallback.ask_llm", lambda *a, **k: "[HANDOFF:general]")
         wa = make_wa()
         run(dispatch(parse_webhook(text_payload("92", "hi", "m1"))[0], wa))  # prime session
         wa2 = make_wa()
@@ -173,6 +176,30 @@ class TestTapProcessing:
         run(dispatch(msgs, wa2))
         # falls through to stuck-retry: a native list with an apology, not a crash
         assert wa2.sent[0]["kind"] == "list"
+
+    def test_unknown_messages_escalate_only_after_threshold(self, monkeypatch):
+        """Unknown input re-prompts with the menu; a human only takes over
+        after STUCK_THRESHOLD consecutive misses (AI fallback must not
+        replace the Dev 3 escalation ladder for general unknowns)."""
+        monkeypatch.setattr("app.llm_fallback.ask_llm", lambda *a, **k: "[HANDOFF:general]")
+        run(dispatch(parse_webhook(text_payload("92", "hi", "m1"))[0], make_wa()))
+        for i in range(2):
+            wa = make_wa()
+            run(dispatch(parse_webhook(text_payload("92", "gibberish", f"m{i}"))[0], wa))
+            assert wa.sent[0]["kind"] == "list"
+        wa_final = make_wa()
+        run(dispatch(parse_webhook(text_payload("92", "gibberish", "m-last"))[0], wa_final))
+        assert wa_final.sent[0]["kind"] == "text"
+        assert "team member" in wa_final.sent[0]["text"].lower()
+
+    def test_sensitive_topic_handsoff_without_waiting_for_threshold(self):
+        """Tracking/warranty/courier/payment go straight to a human on the
+        FIRST mention - never re-prompted and never LLM-answered."""
+        run(dispatch(parse_webhook(text_payload("92", "hi", "m1"))[0], make_wa()))
+        wa = make_wa()
+        run(dispatch(parse_webhook(text_payload("92", "where is my order", "m2"))[0], wa))
+        assert wa.sent[0]["kind"] == "text"
+        assert "team member" in wa.sent[0]["text"].lower()
 
     def test_missing_reply_id_gets_friendly_message(self):
         payload = {

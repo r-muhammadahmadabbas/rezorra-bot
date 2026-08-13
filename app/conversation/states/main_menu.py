@@ -92,10 +92,15 @@ _HANDOFF_REPLIES: dict[str, str] = {
 }
 
 
-def _detect_handoff_intent(text: str) -> str | None:
-    """Return the handoff reason if the text matches a handoff-only topic."""
-    for reason, keywords in _HANDOFF_KEYWORD_MAP.items():
-        if any(kw in text for kw in keywords):
+def _detect_handoff_intent(text: str, reasons: tuple[str, ...] | None = None) -> str | None:
+    """Return the handoff reason if the text matches a handoff-only topic.
+
+    `reasons` limits the scan to a subset (used to order handoff checks
+    around the FAQ match, so policy questions still get FAQ answers).
+    """
+    targets = reasons or tuple(_HANDOFF_KEYWORD_MAP)
+    for reason in targets:
+        if any(kw in text for kw in _HANDOFF_KEYWORD_MAP[reason]):
             return reason
     return None
 
@@ -131,8 +136,12 @@ def _handoff_with_history(
 def _ai_fallback_or_handoff(context, message: str) -> Transition:
     """Last step before giving up: ask the LLM.
 
-    If the LLM signals [HANDOFF:<reason>], route to a human with history.
-    If the LLM answers, return the answer directly to the customer.
+    - LLM answers normally      -> bot sends the answer directly
+    - LLM detects a *sensitive* intent (tracking/warranty/courier/
+      payment)                  -> straight to a human with history
+    - LLM cannot help (general) -> the gentle stuck-retry ladder:
+      re-prompt with the menu, and only hand off after repeated
+      failures (same escalation contract the rest of the bot uses).
     """
     from app.llm_fallback import ask_llm
 
@@ -141,7 +150,23 @@ def _ai_fallback_or_handoff(context, message: str) -> Transition:
     if response.startswith("[HANDOFF:"):
         # Extract reason between "[HANDOFF:" and "]"
         reason = response[9:].rstrip("]")
-        return _handoff_with_history(context, reason=reason, trigger_message=message)
+
+        # A named sensitive intent from the LLM still goes straight to
+        # a human - strict-handoff guarantee, never fabricated answers.
+        if reason in _HANDOFF_KEYWORD_MAP:
+            return _handoff_with_history(
+                context,
+                reason=reason,
+                trigger_message=message,
+            )
+
+        # Unknown/off-topic: never drop the customer on the first miss.
+        # Re-prompt with the menu; escalate only after the threshold,
+        # exactly like the pre-AI behavior other states rely on.
+        return _stuck_or_retry(
+            context,
+            "Sorry, I didn't get that.",
+        )
 
     # LLM answered successfully — send it with a Main Menu button.
     return content_transition(response)
@@ -404,6 +429,24 @@ class MainMenuState(State):
             return routed
 
         # ---------------------------------------------------------
+        # Handoff-only intents - case-specific topics the FAQ must
+        # never answer (order tracking, courier). Detected BEFORE
+        # the FAQ match so "where is my order" can never get a
+        # canned location/COD reply.
+        # ---------------------------------------------------------
+
+        handoff_reason = _detect_handoff_intent(
+            text_lower,
+            reasons=("order_tracking", "courier"),
+        )
+        if handoff_reason:
+            return _handoff_with_history(
+                context,
+                reason=handoff_reason,
+                trigger_message=text,
+            )
+
+        # ---------------------------------------------------------
         # Direct FAQ question
         # ---------------------------------------------------------
 
@@ -416,13 +459,17 @@ class MainMenuState(State):
             )
 
         # ---------------------------------------------------------
-        # Handoff-only intents (order tracking, warranty, courier,
-        # payment) — must never be answered by the bot or the LLM.
-        # Detect these BEFORE the AI fallback so we never risk the
-        # LLM fabricating an answer for these sensitive topics.
+        # Warranty/returns and payment intents come AFTER the FAQ so
+        # general policy questions ("what is your return policy?",
+        # "do you support COD?") are still answered from the FAQ.
+        # Only case-specific requests (refunds, damaged items,
+        # online payment) reach the handoff path.
         # ---------------------------------------------------------
 
-        handoff_reason = _detect_handoff_intent(text_lower)
+        handoff_reason = _detect_handoff_intent(
+            text_lower,
+            reasons=("warranty_returns", "payment"),
+        )
         if handoff_reason:
             return _handoff_with_history(
                 context,
