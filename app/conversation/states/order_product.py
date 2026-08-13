@@ -40,6 +40,13 @@ def _option_key(product) -> str:
 
 
 def _option_name_key(product) -> str:
+    """Normalized product name for tap matching.
+
+    Accepts both catalog product objects and the plain strings stored in
+    `order_product_options` (which is what handle() actually passes here).
+    """
+    if isinstance(product, str):
+        return product.strip().lower()
     return str(product.name).strip().lower()
 
 
