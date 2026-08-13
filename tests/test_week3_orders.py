@@ -128,6 +128,23 @@ def test_guided_flow_validates_and_immediately_shows_cod_summary():
     ]
 
 
+def test_product_tap_by_name_matches_db_catalog_strings():
+    """Tapping a list row whose id is a DB UUID still matches by the product
+    name stored in order_product_options (regression: _option_name_key used
+    to crash when given a plain string instead of a catalog object)."""
+    context = Context(current_state=OrderProductState(), customer_phone="923009999901")
+    engine = StateMachineEngine(context)
+
+    context.session_data["order_product_options"] = {
+        "some-db-uuid": "Embroidered Kurti",
+        "other-db-uuid": "Lawn Suit",
+    }
+    tap = engine.process_message("embroidered kurti")
+    assert isinstance(context.current_state, OrderNameState)
+    assert context.order_product == "Embroidered Kurti"
+    assert tap.next_state is not None
+
+
 def test_name_ladder_confirmation_echo_flags_bad_value():
     context = Context(current_state=OrderNameState(), customer_phone="923009998887")
     engine = StateMachineEngine(context)
