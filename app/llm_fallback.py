@@ -100,7 +100,9 @@ def ask_llm(query: str, history: list | None = None) -> str:
         ]
 
         if history:
-            for entry in history[-10:]:   # Last 5 turns only
+            # The current query was already appended to history by the engine.
+            # Slice it off (-1) so we don't send it to the LLM twice!
+            for entry in history[-11:-1]:
                 role = "user" if entry["role"] == "customer" else "assistant"
                 messages.append({
                     "role": role,
