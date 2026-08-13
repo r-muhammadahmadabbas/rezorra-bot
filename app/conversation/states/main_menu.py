@@ -38,6 +38,140 @@ MAIN_MENU_BUTTON = {
 }
 
 
+# -------------------------------------------------------------------
+# Handoff-only intent detection (Dev 4)
+#
+# These topics must NEVER be answered by the bot or the LLM.
+# Any match goes straight to a human with the full chat history.
+# -------------------------------------------------------------------
+
+_HANDOFF_KEYWORD_MAP: dict[str, set[str]] = {
+    "order_tracking": {
+        "track", "tracking", "where is my order", "where is my parcel",
+        "order status", "order track", "dispatch", "shipped", "parcel",
+        "delivery status", "order kahan", "kahan hai", "mera order",
+        "order ka status", "mera parcel",
+    },
+    "warranty_returns": {
+        "return", "exchange", "refund", "warranty", "damaged",
+        "defective", "wrong item", "wrong product", "wapas",
+        "wapas karna", "replace", "replacement", "broken", "torn",
+    },
+    "courier": {
+        "courier", "leopards", "tcs", "trax", "postex", "bluex",
+        "m&p", "delivery company", "which courier", "courier number",
+    },
+    "payment": {
+        "payment", "online payment", "credit card", "bank transfer",
+        "pay online", "easypaisa", "jazzcash", "payment method",
+        "verify order", "final confirmation", "payment confirm",
+    },
+}
+
+_HANDOFF_REPLIES: dict[str, str] = {
+    "order_tracking": (
+        "For order tracking, let me connect you to a team member "
+        "who can check your status directly. They'll reply here shortly."
+    ),
+    "warranty_returns": (
+        "For returns and exchanges, let me connect you to a team member. "
+        "They'll guide you through the process."
+    ),
+    "courier": (
+        "For courier-related questions, let me connect you to a team member "
+        "who can help. They'll reply here shortly."
+    ),
+    "payment": (
+        "For payment and order verification, let me connect you to a team "
+        "member. They'll reply here shortly."
+    ),
+    "general": (
+        "Let me connect you to a team member who can help you directly. "
+        "They'll reply here shortly."
+    ),
+}
+
+
+def _detect_handoff_intent(text: str, reasons: tuple[str, ...] | None = None) -> str | None:
+    """Return the handoff reason if the text matches a handoff-only topic.
+
+    `reasons` limits the scan to a subset (used to order handoff checks
+    around the FAQ match, so policy questions still get FAQ answers).
+    """
+    targets = reasons or tuple(_HANDOFF_KEYWORD_MAP)
+    for reason in targets:
+        if any(kw in text for kw in _HANDOFF_KEYWORD_MAP[reason]):
+            return reason
+    return None
+
+
+def _handoff_with_history(
+    context,
+    reason: str,
+    trigger_message: str = "",
+) -> Transition:
+    """Transition to HandoffState with the full chat transcript attached.
+
+    The 'handoff_context' key in metadata is read by Dev 1's agent
+    dashboard to give the human agent full visibility of the conversation.
+    """
+    from app.conversation.states.handoff import HandoffState
+
+    reply = _HANDOFF_REPLIES.get(reason, _HANDOFF_REPLIES["general"])
+
+    return Transition(
+        HandoffState(),
+        reply,
+        dict(RESET),
+        metadata={
+            "handoff_context": {
+                "reason": reason,
+                "trigger_message": trigger_message,
+                "chat_history": list(context.chat_history),
+            },
+        },
+    )
+
+
+def _ai_fallback_or_handoff(context, message: str) -> Transition:
+    """Last step before giving up: ask the LLM.
+
+    - LLM answers normally      -> bot sends the answer directly
+    - LLM detects a *sensitive* intent (tracking/warranty/courier/
+      payment)                  -> straight to a human with history
+    - LLM cannot help (general) -> the gentle stuck-retry ladder:
+      re-prompt with the menu, and only hand off after repeated
+      failures (same escalation contract the rest of the bot uses).
+    """
+    from app.llm_fallback import ask_llm
+
+    response = ask_llm(message, history=context.chat_history)
+
+    if response.startswith("[HANDOFF:"):
+        # Extract reason between "[HANDOFF:" and "]"
+        reason = response[9:].rstrip("]")
+
+        # A named sensitive intent from the LLM still goes straight to
+        # a human - strict-handoff guarantee, never fabricated answers.
+        if reason in _HANDOFF_KEYWORD_MAP:
+            return _handoff_with_history(
+                context,
+                reason=reason,
+                trigger_message=message,
+            )
+
+        # Unknown/off-topic: never drop the customer on the first miss.
+        # Re-prompt with the menu; escalate only after the threshold,
+        # exactly like the pre-AI behavior other states rely on.
+        return _stuck_or_retry(
+            context,
+            "Sorry, I didn't get that.",
+        )
+
+    # LLM answered successfully — send it with a Main Menu button.
+    return content_transition(response)
+
+
 def menu_list_payload(header: str = "", body: str = "") -> dict:
     """Build the interactive-list payload for the main menu.
 
@@ -266,20 +400,21 @@ class MainMenuState(State):
         message: str,
     ) -> Transition:
 
-        text = str(message).strip().lower()
+        text = str(message).strip()
+        text_lower = text.lower()
 
         # ---------------------------------------------------------
         # RESUME
         # ---------------------------------------------------------
 
-        if text == "resume":
+        if text_lower == "resume":
             return resume_transition(context)
 
         # ---------------------------------------------------------
         # Show menu again
         # ---------------------------------------------------------
 
-        if not text or text in RESHOW:
+        if not text_lower or text_lower in RESHOW:
             return menu_transition(
                 context=context
             )
@@ -288,16 +423,34 @@ class MainMenuState(State):
         # Native list tap or typed number
         # ---------------------------------------------------------
 
-        routed = route_menu_text(text)
+        routed = route_menu_text(text_lower)
 
         if routed:
             return routed
 
         # ---------------------------------------------------------
+        # Handoff-only intents - case-specific topics the FAQ must
+        # never answer (order tracking, courier). Detected BEFORE
+        # the FAQ match so "where is my order" can never get a
+        # canned location/COD reply.
+        # ---------------------------------------------------------
+
+        handoff_reason = _detect_handoff_intent(
+            text_lower,
+            reasons=("order_tracking", "courier"),
+        )
+        if handoff_reason:
+            return _handoff_with_history(
+                context,
+                reason=handoff_reason,
+                trigger_message=text,
+            )
+
+        # ---------------------------------------------------------
         # Direct FAQ question
         # ---------------------------------------------------------
 
-        faq = data.match_faq(text)
+        faq = data.match_faq(text_lower)
 
         if faq:
             return content_transition(
@@ -306,13 +459,32 @@ class MainMenuState(State):
             )
 
         # ---------------------------------------------------------
-        # Unknown input
+        # Warranty/returns and payment intents come AFTER the FAQ so
+        # general policy questions ("what is your return policy?",
+        # "do you support COD?") are still answered from the FAQ.
+        # Only case-specific requests (refunds, damaged items,
+        # online payment) reach the handoff path.
         # ---------------------------------------------------------
 
-        return _stuck_or_retry(
-            context,
-            "Sorry, I didn't get that.",
+        handoff_reason = _detect_handoff_intent(
+            text_lower,
+            reasons=("warranty_returns", "payment"),
         )
+        if handoff_reason:
+            return _handoff_with_history(
+                context,
+                reason=handoff_reason,
+                trigger_message=text,
+            )
+
+        # ---------------------------------------------------------
+        # AI Fallback — last step before human handoff.
+        # Passes the message to Gemini (or the keyword classifier
+        # if no API key is set). If the LLM cannot answer, it
+        # returns a [HANDOFF] signal and we route to a human.
+        # ---------------------------------------------------------
+
+        return _ai_fallback_or_handoff(context, text)
 
 
 # -------------------------------------------------------------------
@@ -449,24 +621,18 @@ def _stuck_or_retry(
     context,
     prefix: str,
 ) -> Transition:
+    """Increment the stuck counter.
 
+    Once the threshold is crossed, hand off to a human with the
+    full chat history attached so the agent has full context.
+    """
     count = context.unrecognized_count + 1
 
-    # After threshold -> human handoff.
+    # After threshold -> human handoff with full history.
     if count >= STUCK_THRESHOLD:
-
-        from app.conversation.states.handoff import (
-            HandoffState,
-        )
-
-        return Transition(
-            HandoffState(),
-            (
-                "It looks like I'm having trouble helping. "
-                "Let me connect you to a team member - "
-                "they'll reply here shortly."
-            ),
-            dict(RESET),
+        return _handoff_with_history(
+            context,
+            reason="stuck",
         )
 
     resume_hint = _resume_hint(context)

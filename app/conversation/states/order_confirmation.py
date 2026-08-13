@@ -133,16 +133,26 @@ class OrderConfirmationState(State):
     # -------------------------------------------------------------
 
     def _confirm_order(self, context) -> Transition:
-        """Mark the order as confirmed and stop reminders."""
+        """Mark the order as confirmed then hand off to a human agent.
+
+        Per the Lead's instruction: the bot confirms the COD order with
+        the customer, then a person verifies it and pushes it to the
+        courier. No auto-payment and no auto-courier push.
+        """
+        from app.conversation.states.handoff import HandoffState
 
         now = datetime.now(timezone.utc).isoformat()
 
+        product = context.order_product or "Not provided"
+        name = context.order_name or context.customer_name or "Not provided"
+        address = context.order_address or "Not provided"
+
         return Transition(
-            None,
+            HandoffState(),
             (
                 "🎉 *Order confirmed successfully!*\n\n"
-                "Thank you for your order. Our team will review "
-                "your details and contact you shortly.\n\n"
+                "Thank you for your order. Our team will verify your details "
+                "and contact you shortly to arrange delivery.\n\n"
                 "Your order is now being processed."
             ),
             {
@@ -160,7 +170,7 @@ class OrderConfirmationState(State):
             metadata={
                 "interactive": {
                     "type": "buttons",
-                    "body": "Your order has been confirmed.",
+                    "body": "Your order has been confirmed. A team member will be in touch shortly.",
                     "buttons": [
                         {
                             "id": "main_menu",
@@ -172,6 +182,18 @@ class OrderConfirmationState(State):
                     "event": "order_confirmed",
                     "confirmed_at": now,
                     "needs_review": list(context.order_needs_review or []),
+                },
+                # Dev 1 / Agent Dashboard: read this to show the human agent
+                # the full conversation and order details before they call.
+                "handoff_context": {
+                    "reason": "cod_confirmation",
+                    "order": {
+                        "product": product,
+                        "name": name,
+                        "address": address,
+                        "confirmed_at": now,
+                    },
+                    "chat_history": list(context.chat_history),
                 },
             },
         )
