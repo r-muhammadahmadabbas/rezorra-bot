@@ -12,6 +12,7 @@ Registering this handler is all it takes to wire the whole bot together.
 """
 
 import logging
+from datetime import datetime, timezone
 
 from app import data
 from app.conversation.engine import StateMachineEngine
@@ -21,6 +22,7 @@ from app.conversation.transition import Transition
 from app.router import on_message_received
 from app.schemas import IncomingMessage
 from app.senders.base import Button, Row, Sender
+from app.senders.cost_aware import CostAwareSender
 from app.order_management import process_order_event, record_customer_activity
 
 log = logging.getLogger("rezorra.bot")
@@ -294,6 +296,14 @@ async def handle(
     ctx = session_store.get_or_create(
         msg.user_id
     )
+
+    # --------------------------------------------------------------
+    # Customer just messaged in -> the 24h WhatsApp window is open.
+    # Tell the cost sender so it prices + gates outbound correctly.
+    # --------------------------------------------------------------
+
+    if isinstance(wa, CostAwareSender):
+        wa.set_window_start(msg.user_id, datetime.now(timezone.utc))
 
     # Save WhatsApp profile name if available
     if msg.profile_name and not ctx.customer_name:

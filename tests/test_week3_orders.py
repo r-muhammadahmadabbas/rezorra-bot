@@ -523,3 +523,64 @@ def test_sheet_export_rejects_non_confirmed_order():
     order.status = "pending"
     with pytest.raises(ValueError):
         run(export_confirmed_order(SimpleNamespace(), order))
+
+
+def test_cost_aware_sender_sends_inside_window():
+    """In-window sends are session-tier (cheap) and reach the customer."""
+    from app.senders.cost_aware import wrap_sender
+    from app.senders.mock import MockSender
+
+    inner = MockSender()
+    sender = wrap_sender(inner)
+    sender.set_window_start("92300-win", datetime.now(timezone.utc))
+    run(sender.send_text("92300-win", "hello"))
+    assert len(inner.sent) == 1
+    report = sender.cost_report()
+    assert report["by_customer"]["92300-win"]["count"] == 1
+    assert report["by_customer"]["92300-win"]["window"] == "open"
+
+
+def test_cost_aware_sender_drops_outside_window():
+    """After the 24h window a plain text must NOT be sent (no accidental
+    paid/template or 400)."""
+    from app.senders.cost_aware import wrap_sender
+    from app.senders.mock import MockSender
+
+    inner = MockSender()
+    sender = wrap_sender(inner)
+    sender.set_window_start("92300-closed", datetime.now(timezone.utc) - timedelta(hours=25))
+    run(sender.send_text("92300-closed", "hello"))
+    assert inner.sent == []  # dropped, not sent
+    report = sender.cost_report()
+    assert report["by_customer"]["92300-closed"]["count"] == 0
+
+
+def test_cost_aware_sender_template_after_window():
+    """Outside the window the template path still reaches the customer but is
+    priced as a paid template message."""
+    from app.senders.cost_aware import wrap_sender
+    from app.senders.mock import MockSender
+
+    inner = MockSender()
+    sender = wrap_sender(inner)
+    sender.set_window_start("92300-tpl", datetime.now(timezone.utc) - timedelta(hours=25))
+    run(sender.send_template("92300-tpl", "order_confirm", "Please confirm your order"))
+    assert len(inner.sent) == 1  # reached the customer via template fallback
+    report = sender.cost_report()
+    assert report["by_customer"]["92300-tpl"]["count"] == 1
+    assert report["cost_usd"] > 0
+
+
+def test_cost_report_shape():
+    """The /admin/cost-report payload has the fields the demo needs."""
+    from app.senders.cost_aware import wrap_sender
+    from app.senders.mock import MockSender
+    from app.senders.base import Button
+
+    sender = wrap_sender(MockSender())
+    sender.set_window_start("92300-r", datetime.now(timezone.utc))
+    run(sender.send_buttons("92300-r", "Confirm?", [Button("confirm_order", "Yes")]))
+    report = sender.cost_report()
+    assert set(report) == {"customers", "messages", "cost_usd", "by_customer"}
+    assert report["messages"] >= 1
+    assert report["customers"] == 1

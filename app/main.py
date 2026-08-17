@@ -120,6 +120,30 @@ async def health() -> dict:
 
 
 # =============================================================
+# WhatsApp API cost report
+# =============================================================
+
+@app.get("/admin/cost-report")
+async def cost_report() -> dict:
+    """
+    Live cost ledger from the CostAwareSender: how many messages went out,
+    in-window (session) vs after-window (template), and estimated USD spend.
+
+    Demonstrates the cost-optimisation layer for the Monday demo.
+    """
+    from app.senders import get_sender
+    from app.senders.cost_aware import CostAwareSender
+
+    sender = get_sender()
+    if not isinstance(sender, CostAwareSender):
+        return {"enabled": False, "reason": "sender is not cost-aware"}
+
+    report = sender.cost_report()
+    report["enabled"] = True
+    return report
+
+
+# =============================================================
 # Admin catalog refresh
 # =============================================================
 
