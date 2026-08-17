@@ -30,7 +30,7 @@ import os
 
 _SYSTEM_PROMPT = """\
 You are a helpful customer support assistant for Rezorra, a Pakistani fashion \
-brand that sells lawn suits, kurtis, shirts, and embroidered clothing.
+brand that sells {categories}.
 
 You may answer general questions about:
 - Fabric types and care instructions (e.g. "what is lawn fabric?")
@@ -102,12 +102,17 @@ def ask_llm(query: str, history: list | None = None) -> str:
 
     try:
         from groq import Groq  # type: ignore
+        from app import data
 
         client = Groq(api_key=api_key)
 
+        # Inject live categories from the database so the LLM doesn't hallucinate products we don't sell
+        live_categories = ", ".join(data.ACTIVE.categories) if data.ACTIVE.categories else "fashion and clothing"
+        system_content = _SYSTEM_PROMPT.format(categories=live_categories)
+
         # Build message list: system prompt + recent history + current query.
         messages: list[dict] = [
-            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "system", "content": system_content},
         ]
 
         if history:
