@@ -131,7 +131,7 @@ def ask_llm(query: str, history: list | None = None) -> str:
                 response = client.chat.completions.create(
                     model=model,
                     messages=messages,
-                    max_tokens=256,
+                    max_tokens=2048,
                     temperature=0.3,
                 )
                 break
@@ -142,7 +142,13 @@ def ask_llm(query: str, history: list | None = None) -> str:
         if response is None:
             raise RuntimeError("all Groq models failed") from last_error
 
-        return response.choices[0].message.content.strip()
+        reply_text = response.choices[0].message.content.strip()
+        
+        # Remove any <think> blocks (e.g. from DeepSeek/Qwen reasoning models)
+        import re
+        reply_text = re.sub(r'<think>.*?</think>', '', reply_text, flags=re.DOTALL).strip()
+        
+        return reply_text
 
     except Exception:
         # Network error, quota exceeded, library not installed, etc.
