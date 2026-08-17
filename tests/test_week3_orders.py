@@ -422,6 +422,102 @@ def test_offline_reminder_sends_before_marking(monkeypatch):
     assert context.reminder_2h_sent is True
 
 
+@pytest.mark.parametrize("elapsed_hours,reminder_key", [
+    (2, "2h"),
+    (20, "20h"),
+])
+def test_cost_router_gates_reminder_inside_window(monkeypatch, elapsed_hours, reminder_key):
+    """A reminder is fired when the cost router ALLOWS it.
+
+    The customer confirmed 20h ago, the 24h WhatsApp window is still
+    open, so the 20h reminder fires once.
+    """
+    from app.conversation.reminder_runner import check_reminder
+
+    now = datetime.now(timezone.utc)
+    pending_at = now - timedelta(hours=elapsed_hours + 0.5)
+    context = Context(
+        current_state=OrderConfirmationState(),
+        customer_phone="92300-allowed",
+        order_status="pending",
+        confirmation_pending_at=pending_at.isoformat(),
+        whatsapp_window_started_at=(now - timedelta(hours=1)).isoformat(),
+        reminder_2h_sent=(reminder_key == "20h"),
+        reminder_20h_sent=(reminder_key == "2h"),
+    )
+
+    event = check_reminder(context)
+    assert event is not None
+    assert event["reminder"] == reminder_key
+    assert event["type"] == "order_confirmation_reminder"
+
+
+def test_cost_router_blocks_reminder_after_window(monkeypatch):
+    """When the WhatsApp 24h window has expired, the cost router returns
+    WINDOW_EXPIRED and check_reminder must NOT fire a reminder even though
+    20h have passed.
+    """
+    from app.conversation.reminder_runner import check_reminder
+
+    now = datetime.now(timezone.utc)
+    # pending 20h ago, but the WhatsApp window started 25h ago -> expired.
+    pending_at = now - timedelta(hours=20)
+    context = Context(
+        current_state=OrderConfirmationState(),
+        customer_phone="92300-expired",
+        order_status="pending",
+        confirmation_pending_at=pending_at.isoformat(),
+        whatsapp_window_started_at=(now - timedelta(hours=25)).isoformat(),
+        reminder_2h_sent=True,
+        reminder_20h_sent=False,
+    )
+
+    assert check_reminder(context) is None
+
+
+def test_cost_router_blocks_reminder_after_72h_order_window(monkeypatch):
+    """The cost router rejects a reminder once the 72h order window is gone,
+    even if the 24h WhatsApp window is somehow still open.
+    """
+    from app.conversation.reminder_runner import check_reminder
+
+    now = datetime.now(timezone.utc)
+    # pending 73h ago -> order window expired; 24h window started 23h ago.
+    pending_at = now - timedelta(hours=73)
+    context = Context(
+        current_state=OrderConfirmationState(),
+        customer_phone="92300-72h",
+        order_status="pending",
+        confirmation_pending_at=pending_at.isoformat(),
+        whatsapp_window_started_at=(now - timedelta(hours=23)).isoformat(),
+        reminder_2h_sent=True,
+        reminder_20h_sent=False,
+    )
+
+    assert check_reminder(context) is None
+
+
+def test_cost_router_suppresses_duplicate_reminder(monkeypatch):
+    """Both windows are open and 20h elapsed, but the 20h reminder was
+    already sent -> no second event.
+    """
+    from app.conversation.reminder_runner import check_reminder
+
+    now = datetime.now(timezone.utc)
+    pending_at = now - timedelta(hours=21)
+    context = Context(
+        current_state=OrderConfirmationState(),
+        customer_phone="92300-dup",
+        order_status="pending",
+        confirmation_pending_at=pending_at.isoformat(),
+        whatsapp_window_started_at=(now - timedelta(hours=21)).isoformat(),
+        reminder_2h_sent=True,
+        reminder_20h_sent=True,
+    )
+
+    assert check_reminder(context) is None
+
+
 def test_sheet_export_rejects_non_confirmed_order():
     order = _confirmed_order()
     order.status = "pending"
