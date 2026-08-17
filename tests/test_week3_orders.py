@@ -422,8 +422,165 @@ def test_offline_reminder_sends_before_marking(monkeypatch):
     assert context.reminder_2h_sent is True
 
 
+@pytest.mark.parametrize("elapsed_hours,reminder_key", [
+    (2, "2h"),
+    (20, "20h"),
+])
+def test_cost_router_gates_reminder_inside_window(monkeypatch, elapsed_hours, reminder_key):
+    """A reminder is fired when the cost router ALLOWS it.
+
+    The customer confirmed 20h ago, the 24h WhatsApp window is still
+    open, so the 20h reminder fires once.
+    """
+    from app.conversation.reminder_runner import check_reminder
+
+    now = datetime.now(timezone.utc)
+    pending_at = now - timedelta(hours=elapsed_hours + 0.5)
+    context = Context(
+        current_state=OrderConfirmationState(),
+        customer_phone="92300-allowed",
+        order_status="pending",
+        confirmation_pending_at=pending_at.isoformat(),
+        whatsapp_window_started_at=(now - timedelta(hours=1)).isoformat(),
+        reminder_2h_sent=(reminder_key == "20h"),
+        reminder_20h_sent=(reminder_key == "2h"),
+    )
+
+    event = check_reminder(context)
+    assert event is not None
+    assert event["reminder"] == reminder_key
+    assert event["type"] == "order_confirmation_reminder"
+
+
+def test_cost_router_blocks_reminder_after_window(monkeypatch):
+    """When the WhatsApp 24h window has expired, the cost router returns
+    WINDOW_EXPIRED and check_reminder must NOT fire a reminder even though
+    20h have passed.
+    """
+    from app.conversation.reminder_runner import check_reminder
+
+    now = datetime.now(timezone.utc)
+    # pending 20h ago, but the WhatsApp window started 25h ago -> expired.
+    pending_at = now - timedelta(hours=20)
+    context = Context(
+        current_state=OrderConfirmationState(),
+        customer_phone="92300-expired",
+        order_status="pending",
+        confirmation_pending_at=pending_at.isoformat(),
+        whatsapp_window_started_at=(now - timedelta(hours=25)).isoformat(),
+        reminder_2h_sent=True,
+        reminder_20h_sent=False,
+    )
+
+    assert check_reminder(context) is None
+
+
+def test_cost_router_blocks_reminder_after_72h_order_window(monkeypatch):
+    """The cost router rejects a reminder once the 72h order window is gone,
+    even if the 24h WhatsApp window is somehow still open.
+    """
+    from app.conversation.reminder_runner import check_reminder
+
+    now = datetime.now(timezone.utc)
+    # pending 73h ago -> order window expired; 24h window started 23h ago.
+    pending_at = now - timedelta(hours=73)
+    context = Context(
+        current_state=OrderConfirmationState(),
+        customer_phone="92300-72h",
+        order_status="pending",
+        confirmation_pending_at=pending_at.isoformat(),
+        whatsapp_window_started_at=(now - timedelta(hours=23)).isoformat(),
+        reminder_2h_sent=True,
+        reminder_20h_sent=False,
+    )
+
+    assert check_reminder(context) is None
+
+
+def test_cost_router_suppresses_duplicate_reminder(monkeypatch):
+    """Both windows are open and 20h elapsed, but the 20h reminder was
+    already sent -> no second event.
+    """
+    from app.conversation.reminder_runner import check_reminder
+
+    now = datetime.now(timezone.utc)
+    pending_at = now - timedelta(hours=21)
+    context = Context(
+        current_state=OrderConfirmationState(),
+        customer_phone="92300-dup",
+        order_status="pending",
+        confirmation_pending_at=pending_at.isoformat(),
+        whatsapp_window_started_at=(now - timedelta(hours=21)).isoformat(),
+        reminder_2h_sent=True,
+        reminder_20h_sent=True,
+    )
+
+    assert check_reminder(context) is None
+
+
 def test_sheet_export_rejects_non_confirmed_order():
     order = _confirmed_order()
     order.status = "pending"
     with pytest.raises(ValueError):
         run(export_confirmed_order(SimpleNamespace(), order))
+
+
+def test_cost_aware_sender_sends_inside_window():
+    """In-window sends are session-tier (cheap) and reach the customer."""
+    from app.senders.cost_aware import wrap_sender
+    from app.senders.mock import MockSender
+
+    inner = MockSender()
+    sender = wrap_sender(inner)
+    sender.set_window_start("92300-win", datetime.now(timezone.utc))
+    run(sender.send_text("92300-win", "hello"))
+    assert len(inner.sent) == 1
+    report = sender.cost_report()
+    assert report["by_customer"]["92300-win"]["count"] == 1
+    assert report["by_customer"]["92300-win"]["window"] == "open"
+
+
+def test_cost_aware_sender_drops_outside_window():
+    """After the 24h window a plain text must NOT be sent (no accidental
+    paid/template or 400)."""
+    from app.senders.cost_aware import wrap_sender
+    from app.senders.mock import MockSender
+
+    inner = MockSender()
+    sender = wrap_sender(inner)
+    sender.set_window_start("92300-closed", datetime.now(timezone.utc) - timedelta(hours=25))
+    run(sender.send_text("92300-closed", "hello"))
+    assert inner.sent == []  # dropped, not sent
+    report = sender.cost_report()
+    assert report["by_customer"]["92300-closed"]["count"] == 0
+
+
+def test_cost_aware_sender_template_after_window():
+    """Outside the window the template path still reaches the customer but is
+    priced as a paid template message."""
+    from app.senders.cost_aware import wrap_sender
+    from app.senders.mock import MockSender
+
+    inner = MockSender()
+    sender = wrap_sender(inner)
+    sender.set_window_start("92300-tpl", datetime.now(timezone.utc) - timedelta(hours=25))
+    run(sender.send_template("92300-tpl", "order_confirm", "Please confirm your order"))
+    assert len(inner.sent) == 1  # reached the customer via template fallback
+    report = sender.cost_report()
+    assert report["by_customer"]["92300-tpl"]["count"] == 1
+    assert report["cost_usd"] > 0
+
+
+def test_cost_report_shape():
+    """The /admin/cost-report payload has the fields the demo needs."""
+    from app.senders.cost_aware import wrap_sender
+    from app.senders.mock import MockSender
+    from app.senders.base import Button
+
+    sender = wrap_sender(MockSender())
+    sender.set_window_start("92300-r", datetime.now(timezone.utc))
+    run(sender.send_buttons("92300-r", "Confirm?", [Button("confirm_order", "Yes")]))
+    report = sender.cost_report()
+    assert set(report) == {"customers", "messages", "cost_usd", "by_customer"}
+    assert report["messages"] >= 1
+    assert report["customers"] == 1
