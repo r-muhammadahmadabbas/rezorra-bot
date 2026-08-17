@@ -21,7 +21,13 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from app.conversation import session_store
+from app.conversation.cost_router import (
+    CostRouter,
+    MessageType,
+    RoutingStatus,
+)
 from app.conversation.messaging_window import (
+    create_messaging_window,
     is_window_valid,
 )
 
@@ -82,10 +88,34 @@ def check_reminder(context) -> dict | None:
     elapsed = now - pending_at
 
     # ---------------------------------------------------------
-    # WhatsApp messaging window
+    # WhatsApp messaging window (legacy fast-path)
     # ---------------------------------------------------------
 
     if not is_window_valid(context, now):
+        return None
+
+    # ---------------------------------------------------------
+    # Cost router: the money feature.
+    #
+    # The CostRouter is the single source of truth for whether an
+    # outbound message is currently allowed. It evaluates both the
+    # 24-hour WhatsApp customer-service window and the 72-hour order
+    # window, and only messages routed as ALLOWED are returned.
+    # ---------------------------------------------------------
+
+    # create_messaging_window expects a datetime (Context stores the
+    # confirmation timestamp as an ISO string).
+    messaging_window = create_messaging_window(
+        started_at=pending_at,
+    )
+
+    routing = CostRouter().route_message(
+        messaging_window=messaging_window,
+        message_type=MessageType.REMINDER,
+        now=now,
+    )
+
+    if routing.status != RoutingStatus.ALLOWED:
         return None
 
     # ---------------------------------------------------------
