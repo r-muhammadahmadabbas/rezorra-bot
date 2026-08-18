@@ -59,6 +59,16 @@ _ROMAN_URDU_NORMALIZER = {
     "pehnay": "pehenay", "pehnai": "pehenay", "pehnne": "pehenay",
 }
 
+# Everyday-clothing synonyms so basic searches match the catalog regardless
+# of the seller's wording (e.g. "pant"/"pants" -> "trouser" so the "Trousers"
+# products surface, "tee"/"tshirt" -> "shirt"). Applied to both the query and
+# the product text by normalize_query(), keeping the match symmetric.
+_CLOTHING_SYNONYMS = {
+    "pant": "trouser", "pants": "trouser", "trousers": "trouser",
+    "tshirt": "shirt", "t-shirt": "shirt", "tee": "shirt",
+    "kurtas": "kurta", "kurta": "kurta",
+}
+
 
 @dataclass
 class ProductMatch:
@@ -103,6 +113,7 @@ def normalize_query(value: str) -> str:
     tokens = []
     for token in text.split():
         token = _ROMAN_URDU_NORMALIZER.get(token, token)
+        token = _CLOTHING_SYNONYMS.get(token, token)
         if token and token not in _STOP_WORDS:
             tokens.append(token)
     return " ".join(tokens)

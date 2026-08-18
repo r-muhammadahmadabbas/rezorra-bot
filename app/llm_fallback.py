@@ -22,6 +22,7 @@ keyword classifier that gives the same routing guarantees with no API cost.
 from __future__ import annotations
 
 import os
+import re
 
 
 # ---------------------------------------------------------------------------
@@ -69,16 +70,27 @@ IMPORTANT:
 - Respond in the same language the customer used (English or Roman Urdu).
 """
 
-# Primary model. llama-3.3-70b-versatile is the default because it answers
-# without reasoning noise (qwen3.6-27b prefixes every reply with a
-# "thinking" block that would leak into customer messages).
-_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+# Primary model. Defaults to a model this API key actually has access to
+# (verified against the key in .env). Override with GROQ_MODEL in .env.
+_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 # Walked in order when the primary model is unavailable on the API key.
 _MODEL_FALLBACKS = (
+    "openai/gpt-oss-20b",
     "qwen/qwen3.6-27b",
     "llama-3.1-8b-instant",
 )
+
+# Some Groq models (qwen3.6-27b) prefix every reply with a "thinking" block;
+# strip it so it never leaks into customer-facing messages.
+_THINKING_RE = re.compile(
+    r"^\s*`*<*thinking>?.*?`*</*thinking>?\s*",
+    re.S | re.I,
+)
+
+
+def _strip_thinking(text: str) -> str:
+    return _THINKING_RE.sub("", text or "").strip()
 
 
 # ---------------------------------------------------------------------------
@@ -142,7 +154,7 @@ def ask_llm(query: str, history: list | None = None) -> str:
         if response is None:
             raise RuntimeError("all Groq models failed") from last_error
 
-        return response.choices[0].message.content.strip()
+        return _strip_thinking(response.choices[0].message.content)
 
     except Exception:
         # Network error, quota exceeded, library not installed, etc.

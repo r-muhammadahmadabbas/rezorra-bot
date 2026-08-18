@@ -48,7 +48,18 @@ BASE = "https://laam.com"
 TIMEOUT = httpx.Timeout(25.0)
 
 # Curated Laam category nodes (real URLs from the Laam storefront).
+# Basic everyday categories first so the demo catalog has affordable,
+# searchable basics (shirts, trousers, jeans, t-shirts, kurtis) as well as
+# the premium designer categories. Node ids come from Laam's nav tree.
 CATEGORY_NODES = [
+    ("Men Shirts", "nodes/men-casual-shirt-191"),
+    ("Women Shirts", "nodes/women-formal-shirt-300"),
+    ("Men Trousers", "nodes/men-trousers-537"),
+    ("Men Jeans", "nodes/men-jeans-28"),
+    ("Women Jeans", "nodes/women-jeans-407"),
+    ("Kurtis", "nodes/women-eastern-ready-to-wear-3"),
+    ("Men T-Shirts", "nodes/men-t-shirt-515"),
+    ("Women T-Shirts", "nodes/women-t-shirt-171"),
     ("Unstitched Suits", "nodes/women-unstitched-409"),
     ("Kurta Sets", "nodes/women-kurta-set-181"),
     ("Co Ord Sets", "nodes/women-co-ord-sets-291"),
@@ -69,8 +80,10 @@ _PRODUCT_LD = re.compile(r'"@type"\s*:\s*"Product"')
 
 # Duplicate product-page bots (e.g. BNS_sitemap, crawlers) return a landing
 # page instead of real product data; we re-verify via the Product JSON-LD.
+# Laam's own JSON-LD also names baby/kids items "undefined ..." - excluded
+# here as well as by the baby/kids brand/name filter below.
 _SUSPICIOUS_NAME = re.compile(
-    r"page not found|not available|sold out", re.I
+    r"page not found|not available|sold out|^undefined\b", re.I
 )
 
 
@@ -126,6 +139,38 @@ def _extract_sizes(ld: dict) -> list[str]:
     return []
 
 
+# Laam tags many baby/kids products into "men" categories; their JSON-LD
+# name is literally "undefined". Exclude those so the catalog stays clean.
+_BABY_KIDS_BRANDS = {
+    "babyco", "babyco clothing", "baby co", "amg mart", "kross retail",
+    "giggles", "urban kids", "tippitoes", "little", "newborn", "infant",
+    "bodysuit", "romper", "nursery", "kids",
+}
+# Words that only ever mean an actual baby/kids garment (never a colour name
+# like "Baby blue"), used against the product display name.
+_BABY_NAME = re.compile(
+    r"\b(romper|bodysuit|newborn|infant|toddler|nursery)\b", re.I
+)
+# Slug markers used against the product URL path (strongest signal - the
+# category card href itself is e.g. /products/baby-romper-blue).
+_BABY_SLUG = re.compile(
+    r"\b(baby|newborn|infant|boys|girls|kids|romper|bodysuit|toddler|nursery)\b",
+    re.I,
+)
+
+
+def _is_baby_or_kids(product: LaamProduct) -> bool:
+    """Return True for baby/kids items mislabelled into adult categories."""
+    name = (product.name or "").lower()
+    brand = (product.brand or "").lower()
+    slug = (product.url or "").lower()
+    if _BABY_NAME.search(name):
+        return True
+    if _BABY_SLUG.search(slug):
+        return True
+    return any(kw in brand for kw in _BABY_KIDS_BRANDS)
+
+
 async def scrape_category(
     client: httpx.AsyncClient,
     category: str,
@@ -133,12 +178,15 @@ async def scrape_category(
     limit: int,
 ) -> list[LaamProduct]:
     """Fetch one category page's product cards, then enrich each product."""
-    url = f"{BASE}/{node_path}?in_stock=true"
+    url = f"{BASE}/{node_path}"
     html = await _fetch_text(client, url)
     hrefs = sorted({h for h in _PRODUCT_HREF.findall(html)})
 
     products: list[LaamProduct] = []
-    for href in hrefs[:limit]:
+    # Laam mixes baby/kids items into adult categories and lists them first;
+    # fetch up to ~3x the limit of candidate cards so filtering still leaves
+    # `limit` real adult products per category.
+    for href in hrefs[: limit * 3]:
         try:
             detail_html = await _fetch_text(client, BASE + href)
         except httpx.HTTPStatusError as exc:
@@ -180,7 +228,7 @@ async def scrape_category(
         elif isinstance(br, str):
             brand = br
 
-        products.append(LaamProduct(
+        product = LaamProduct(
             name=name,
             price=price,
             category=category,
@@ -190,7 +238,13 @@ async def scrape_category(
             description=ld.get("description", "").strip(),
             colors=[color] if color else [],
             sizes=sizes,
-        ))
+        )
+        if _is_baby_or_kids(product):
+            log.info("  skip %s -> baby/kids item (%s)", href, name)
+            continue
+        products.append(product)
+        if len(products) >= limit:
+            break
     return products
 
 
